@@ -18,6 +18,13 @@
   topics shared one embedding and both scored lower; one summary section was hard to find at all. Each note is
   now its own chunk. Only new notes change; to re-chunk old ones, delete the notes sessions from `chunks`
   and `index_state` and run `quietmem index --sweep`.
+- **Multi-word entities now open the gate.** `"Juan Pérez"`, `"billing service"` or `"acme.io"` in
+  `recall.entities` never matched before, because prompts were compared one word at a time. They now match
+  when their words appear in a row. Single-word matching is unchanged.
+- **`quietmem tf` reads the corpus in pages** of 5,000 chunks instead of loading all of it at once, so memory
+  stays flat as the index grows.
+- Recall never injects the header alone when no fragment fits in `maxChars`.
+- Tests: unit tests for the above; the end-to-end test also runs `quietmem search`.
 
 ## 0.3.0 — 2026-11-29
 
