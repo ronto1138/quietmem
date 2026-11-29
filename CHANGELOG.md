@@ -12,6 +12,7 @@ Memory for clients without hooks, starting with Claude Desktop and claude.ai.
   per conversation. A newer export indexes only what grew; an edited conversation is dropped and indexed again.
 - The MCP server sends instructions telling the model when to call each tool.
 - `index --sweep` always reads the notes and imports folders.
+- New guide, [docs/claude-desktop.md](docs/claude-desktop.md): setup from zero for people who only use Claude Desktop.
 
 ## 0.2.2 — 2026-11-25
 

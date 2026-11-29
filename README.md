@@ -91,7 +91,7 @@ from `QUIETMEM_PROJECT` (or the folder it is started in), which decides what pri
 ### Claude Desktop and claude.ai
 
 Claude Desktop has no hooks, and its conversations live in the cloud, so nothing is injected or indexed by
-itself. Three pieces cover it:
+itself. Three pieces cover it (step by step, for Desktop-only users: [docs/claude-desktop.md](docs/claude-desktop.md)):
 
 1. **The MCP server** above, in `claude_desktop_config.json` (Settings → Developer → Edit Config). Set
    `QUIETMEM_PROJECT`: Desktop starts servers in its own folder, which is no project of yours.
@@ -164,6 +164,7 @@ npm uninstall -g quietmem
 
 ## Documentation
 
+- [Claude Desktop](docs/claude-desktop.md): step-by-step setup for people who only use the Desktop app
 - [Configuration](docs/configuration.md): every option, privacy, entities, project labels, embedders
 - [Design](docs/design.md): the gates, why they exist, how to tune them on your corpus
 - [Adapters](docs/adapters.md): add support for another harness (the best first contribution)
