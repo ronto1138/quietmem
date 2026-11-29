@@ -1,5 +1,7 @@
 # quietmem for Claude Desktop users
 
+[Español](claude-desktop.es.md)
+
 This guide is for people who talk to Claude in the **Claude Desktop app** (or claude.ai) and do not use
 Claude Code. By the end, Claude in Desktop will be able to:
 
@@ -84,7 +86,12 @@ fails, Ollama is not running.
 
 ## 5. Connect it to Claude Desktop
 
-1. In Claude Desktop: **Settings → Developer → Edit Config**. This opens `claude_desktop_config.json`.
+1. Open `claude_desktop_config.json` in a text editor. Create it if it does not exist:
+   - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json` (paste that path in the File Explorer
+     address bar). This holds for the Microsoft Store version too.
+
+   Older versions of Desktop also open it from **Settings → Developer → Edit Config**.
 2. Add a `quietmem` entry under `mcpServers` (keep anything else already there). Paste the URL from step 3.
 
 **macOS / Linux:**
@@ -127,12 +134,14 @@ use forward slashes:
 
 3. **Quit Claude Desktop completely** and open it again. Closing the window is not enough: on macOS use
    Claude → Quit (⌘Q); on Windows right-click the Claude icon in the system tray → Quit.
-4. Check it loaded: **Settings → Developer** should list `quietmem` as *running*. In a chat, the tools
-   menu (the sliders icon under the message box) should show `quietmem` with four tools.
+4. Check it loaded: **Settings → Plugins** should list `quietmem` under *Local MCP servers*, with its four
+   tools: `get_context`, `recall_memory`, `search_memory` and `save_memory` (older versions show it in
+   **Settings → Developer**).
 
-If it says *failed*, the log is in `~/Library/Logs/Claude/mcp-server-quietmem.log` (macOS) or
-`%APPDATA%\Claude\logs\mcp-server-quietmem.log` (Windows). The usual causes are a typo in the URL or
-Docker not running.
+If it is missing or shows an error, the usual causes are a JSON typo (a missing comma or quote), a wrong
+path in `args`, a typo in the URL, or Docker not running. To check the JSON:
+`node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" <path to the file>` prints
+nothing when it is valid.
 
 `QUIETMEM_PROJECT` is the label your Desktop notes get. Use one label for Desktop, or one per Desktop
 Project if you want them apart (see step 8).
@@ -143,8 +152,8 @@ own computer.
 
 ## 6. Tell Claude to use it
 
-Claude calls tools when it is told to. Go to **Settings → Profile → "What personal preferences should
-Claude consider in responses?"** and add:
+Claude calls tools when it is told to. Go to **Settings → Your Claude → Instructions** (older versions:
+**Settings → Profile**, personal preferences), add this and click **Save changes**:
 
 > At the start of every conversation, call quietmem get_context. When I refer to something from an
 > earlier conversation, use search_memory. When we decide something worth keeping, and before we finish,
@@ -154,6 +163,10 @@ If you only want memory in some work, put the same text in the instructions of a
 instead.
 
 The first time Claude calls each tool, Desktop asks for permission. Choose **Always allow**.
+
+**Use the chat, not the Code view.** Desktop has two views, switched with the icons at the top left: the
+chat (speech bubble) and **Code** (`</>`). The Code view is Claude Code: it shows an *Environment* panel
+and *Choose folder…*, and it does not use this setup (see the end of this guide).
 
 ## 7. Bring in your past conversations (optional, recommended)
 
@@ -189,6 +202,9 @@ In `~/.quietmem/config.json`:
   Desktop either (its label is `desktop`): that is why step 7 suggests one label for both.
 - `recall.entities`: names that matter to you (clients, products, people). Recall stays quiet unless your
   message names something it knows, so adding them makes `recall_memory` useful.
+- `context.files` and `context.timezone`: text files `get_context` hands Claude at the start of every
+  conversation (say, a note on who you are and what you work on) and your time zone. See
+  [configuration.md](configuration.md).
 - `quietmem forget --project <label>` deletes a label's indexed fragments (also delete
   `~/.quietmem/imports/claude-ai/` or `~/.quietmem/notes/`, or the next sweep indexes them again).
   `quietmem stats` shows how recall has behaved.
