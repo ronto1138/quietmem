@@ -204,3 +204,82 @@ test('proposals: status counts pending per project and flags near and full', asy
   ]);
   assert.deepEqual(status(join(dir, 'missing'), 15), []);
 });
+
+test('context: date in the time zone, files with {project}, truncation and pending proposals', async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { buildContext } = await import('../src/context.js');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-ctx-'));
+  writeFileSync(join(dir, 'GLOBAL.md'), 'Standing note: deploys only on weekdays.');
+  mkdirSync(join(dir, 'acme'));
+  writeFileSync(join(dir, 'acme', 'MEMORY.md'), 'x'.repeat(500));
+  mkdirSync(join(dir, 'proposals'));
+  writeFileSync(join(dir, 'proposals', '2026-11-28-acme.md'), '**Decision:** pending\n\n**Decision:** pending');
+  const c = merge(DEFAULTS, {
+    context: { files: [join(dir, 'GLOBAL.md'), join(dir, '{project}', 'MEMORY.md'), join(dir, 'missing.md')], timezone: 'America/Chicago', maxChars: 200 },
+    distill: { outDir: join(dir, 'proposals') },
+  });
+  const now = new Date('2026-11-29T03:00:00Z');                       // still Nov 28 in Chicago
+  const t = buildContext(c, { project: 'acme', now });
+  assert.match(t, /Today is Saturday, November 28, 2026, 21:00 \(America\/Chicago\)\. Project: acme\./);
+  assert.match(t, /Standing note: deploys only on weekdays\./);
+  assert.match(t, /truncated: context\.maxChars/);
+  assert.match(t, /2 memory proposals of acme wait for review/);
+  const none = buildContext(c, { project: null, now });               // no project: templates and proposals skipped
+  assert.doesNotMatch(none, /MEMORY\.md|proposals/);
+});
+
+test('notes: appended as JSONL the jsonl adapter reads; short notes and secrets refused', async () => {
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { appendNote, internalSources } = await import('../src/notes.js');
+  const c = merge(DEFAULTS, { dataDir: mkdtempSync(join(tmpdir(), 'quietmem-notes-')) });
+  assert.deepEqual(internalSources(c), []);
+  const text = 'Decided to move the importer retries to an exponential backoff, capped at five tries.';
+  const path = appendNote(c, { project: 'acme/api', text, now: new Date('2026-11-29T10:00:00Z') });
+  assert.match(path, /acme_api\.jsonl$/);
+  const m = jsonl.parseLine(JSON.parse(readFileSync(path, 'utf8').trim()));
+  assert.equal(m.role, 'assistant');
+  assert.equal(m.project, 'acme/api');
+  assert.equal(m.ts, '2026-11-29T10:00:00.000Z');
+  assert.match(m.text, /^\[saved note\] Decided/);
+  assert.throws(() => appendNote(c, { project: 'acme', text: 'too short' }), /too short/);
+  const fakeKey = ['sk', 'ant', 'api03', 'A'.repeat(40)].join('-');   // built at runtime: no literal secret in the repo
+  assert.throws(() => appendNote(c, { project: 'acme', text: `The production key for the importer is ${fakeKey} and it works.` }), /secret/);
+  assert.deepEqual(internalSources(c).map(s => s.adapter), ['jsonl']);
+});
+
+test('import claude-ai: messages to JSONL; new, unchanged, grown and rewritten conversations', async () => {
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { writeClaudeAiExport, claudeAiToJsonl } = await import('../src/notes.js');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-imp-'));
+  const c = merge(DEFAULTS, { dataDir: join(dir, 'data') });
+  const msg = (sender, text, at, blocks) => ({ sender, text, created_at: at, ...(blocks ? { content: blocks } : {}) });
+  const conv = { uuid: 'c-1', created_at: '2026-11-20T10:00:00Z', chat_messages: [
+    msg('human', 'How should the importer retry?', '2026-11-20T10:00:00Z'),
+    msg('assistant', 'ignored when blocks have text', '2026-11-20T10:00:05Z', [{ type: 'text', text: 'Exponential backoff.' }, { type: 'tool_use', name: 'x' }]),
+    msg('human', '', '2026-11-20T10:01:00Z'),
+  ] };
+  const lines = claudeAiToJsonl(conv, 'claude-ai').trim().split('\n').map(l => jsonl.parseLine(JSON.parse(l)));
+  assert.deepEqual(lines.map(l => [l.role, l.text]), [['user', 'How should the importer retry?'], ['assistant', 'Exponential backoff.']]);
+  const file = join(dir, 'conversations.json');
+  const write = convs => writeFileSync(file, JSON.stringify(convs));
+  write([conv, { uuid: 'empty', chat_messages: [] }]);
+  let r = writeClaudeAiExport(c, dir);
+  assert.deepEqual([r.total, r.skipped, r.changed.map(x => x.status)], [2, 1, ['new']]);
+  assert.equal(r.changed[0].sessionId, 'claude-ai-c-1');
+  assert.deepEqual(writeClaudeAiExport(c, file).changed, []);                          // same export again
+  conv.chat_messages.push(msg('human', 'And the cap?', '2026-11-21T09:00:00Z'));
+  write([conv]);
+  assert.deepEqual(writeClaudeAiExport(c, file).changed.map(x => x.status), ['grown']);
+  conv.chat_messages[0].text = 'How should the importer retry, edited?';
+  write([conv]);
+  r = writeClaudeAiExport(c, file);
+  assert.deepEqual(r.changed.map(x => x.status), ['rewritten']);
+  assert.match(readFileSync(r.changed[0].path, 'utf8'), /edited/);
+  assert.throws(() => writeClaudeAiExport(c, join(dir, 'export.zip')), /unzip/);
+});

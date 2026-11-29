@@ -80,6 +80,20 @@ Without `sources`, `quietmem index --sweep` reads `~/.claude/projects`.
 whose `match` (a case-insensitive regex on the path, with forward slashes) matches, else the last path
 segment.
 
+**`context`**: what `get_context` (MCP) and `quietmem context` return. `files` is a list of paths;
+`{project}` is replaced by the current project, and templates are skipped when there is none. Missing files
+are skipped. `timezone` (default `distill.timezone`) decides the date shown; `maxChars` caps the file
+content (20000).
+
+```json
+"context": { "files": ["~/notes/GLOBAL.md", "~/notes/{project}/MEMORY.md"], "timezone": "America/Chicago" }
+```
+
+**`import`**: `claudeAi.project` is the project label of conversations imported with
+`quietmem import claude-ai` (default `claude-ai`). Notes saved with `save_memory` go to
+`<dataDir>/notes/<project>.jsonl`, imports to `<dataDir>/imports/claude-ai/`; `index --sweep` always
+reads both, and `index.exclude` and `recall.private` apply to them by project label as to any session.
+
 **`distill`**: `command` is an argv array; the prompt goes to its stdin and it must print JSON. Examples:
 
 ```json

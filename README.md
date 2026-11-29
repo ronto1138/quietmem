@@ -75,14 +75,35 @@ just said, in the background. To do it separately: `quietmem install claude-code
 
 ```json
 { "mcpServers": { "quietmem": { "command": "quietmem", "args": ["mcp"],
-  "env": { "QUIETMEM_DATABASE_URL": "postgresql://quietmem:...@localhost:5433/quietmem" } } } }
+  "env": { "QUIETMEM_DATABASE_URL": "postgresql://quietmem:...@localhost:5433/quietmem", "QUIETMEM_PROJECT": "my-project" } } } }
 ```
 
-Tools: `search_memory` (plain search the model can call when the user refers to earlier work) and
-`recall_memory` (the same gated recall the hooks use). Clients without hooks cannot inject automatically,
-so indexing their conversations needs an adapter or an export to the [JSONL format](docs/adapters.md).
-The server takes its project from the folder it is started in (or `QUIETMEM_PROJECT`), which decides what
-private projects it can see.
+| Tool | What the model does with it |
+|---|---|
+| `get_context` | Once at the start: today's date, the files in `context.files` (your standing notes, the project's memory) and pending proposals. What a session-start hook would inject |
+| `search_memory` | Plain search when the user refers to earlier work |
+| `recall_memory` | The same gated recall the hooks use: nothing unless it is confident |
+| `save_memory` | Saves a short summary of something worth remembering; it is indexed at once and the nightly distiller sees it |
+
+The server also sends instructions telling the model when to call each one. The server takes its project
+from `QUIETMEM_PROJECT` (or the folder it is started in), which decides what private projects it can see.
+
+### Claude Desktop and claude.ai
+
+Claude Desktop has no hooks, and its conversations live in the cloud, so nothing is injected or indexed by
+itself. Three pieces cover it:
+
+1. **The MCP server** above, in `claude_desktop_config.json` (Settings → Developer → Edit Config). Set
+   `QUIETMEM_PROJECT`: Desktop starts servers in its own folder, which is no project of yours.
+2. **A line in your Desktop project instructions** (or your profile preferences), because the model calls
+   tools when it is told to: *"At the start of every conversation call quietmem get_context. Before
+   finishing, save anything durable with save_memory."*
+3. **Your data export**, for everything said there: claude.ai → Settings → Privacy → Export data, unzip it,
+   then `quietmem import claude-ai <folder>`. Each conversation becomes a JSONL file under
+   `~/.quietmem/imports/claude-ai/`, labeled `claude-ai` (`import.claudeAi.project`; add it to
+   `recall.private` if those chats are personal). Importing a newer export only indexes what changed.
+
+The Code tab of Claude Desktop runs Claude Code, so the hooks work there as they do in a terminal.
 
 ## Privacy controls
 
@@ -110,7 +131,9 @@ labels). Logs hold counts and timings only, never prompt or fragment text. See
 | `quietmem search "text" [--project p]` | Plain semantic search, no gates |
 | `quietmem stats [--days n] [--json]` | How often recall searched, injected or stayed quiet, and how fast |
 | `quietmem forget ... [--yes]` | Delete indexed chunks by session, project or date (dry run without `--yes`) |
-| `quietmem mcp` | MCP server over stdio |
+| `quietmem mcp` | MCP server over stdio (`get_context`, `search_memory`, `recall_memory`, `save_memory`) |
+| `quietmem context [--project p]` | What `get_context` returns, for harnesses that can run a command at session start |
+| `quietmem import claude-ai <path>` | Index a claude.ai / Claude Desktop data export |
 | `quietmem distill [--date d] [--project p]` | Propose memories from a day of conversation |
 | `quietmem proposals status` | Pending proposals per project, and which are near or at `maxPending` |
 | `quietmem proposals expire` | Move stale pending proposals to `expired/` |

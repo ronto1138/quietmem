@@ -127,3 +127,64 @@ test('e2e: index, exclusion, private projects, recall, forget, stats', { skip: !
     assert.doesNotMatch(readFileSync(join(dir, 'data', 'recall.log.jsonl'), 'utf8'), /zorvantil/, 'log must not hold prompt text');
   } finally { emb.close(); }
 });
+
+test('e2e: MCP tools (get_context, save_memory, search_memory) and claude-ai import', { skip: !URL_ && 'set QUIETMEM_TEST_DATABASE_URL' }, async () => {
+  const emb = await startEmbedder();
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  let client;
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'quietmem-mcp-'));
+    writeFileSync(join(dir, 'GLOBAL.md'), 'Standing note: the user writes essays and ships on weekdays only.');
+    const cfgFile = join(dir, 'config.json');
+    writeFileSync(cfgFile, JSON.stringify({
+      dataDir: join(dir, 'data'),
+      embedder: { provider: 'ollama', url: `http://127.0.0.1:${emb.address().port}`, dimensions: DIMS },
+      index: { sources: [{ adapter: 'jsonl', dir: join(dir, 'none') }] },
+      context: { files: [join(dir, 'GLOBAL.md')], timezone: 'UTC' },
+      recall: { lowSimilarity: 0.1, budgetMs: 30000 },
+    }));
+    const env = { ...process.env, QUIETMEM_DATABASE_URL: URL_, QUIETMEM_PROJECT: 'essays' };
+    delete env.QUIETMEM_DISABLE;
+    const psql = async sql => {
+      const { default: pg } = await import('pg');
+      const c = new pg.Client({ connectionString: URL_ }); await c.connect();
+      try { return (await c.query(sql)).rows; } finally { await c.end(); }
+    };
+    const run = args => new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, [BIN, '--config', cfgFile, ...args], { env });
+      let out = '', err = '';
+      p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d);
+      p.on('close', code => code === 0 ? resolve(out) : reject(new Error(`exited ${code}: ${out}\n${err}`)));
+      p.stdin.end();
+    });
+    await psql('DROP TABLE IF EXISTS chunks, index_state');
+    await run(['init']);
+
+    client = new Client({ name: 'e2e', version: '0' });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [BIN, '--config', cfgFile, 'mcp'], env }));
+    assert.match(client.getInstructions() || '', /get_context/);
+    const names = (await client.listTools()).tools.map(t => t.name).sort();
+    assert.deepEqual(names, ['get_context', 'recall_memory', 'save_memory', 'search_memory']);
+    const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+
+    const ctx = await call('get_context', {});
+    assert.match(ctx, /Today is .*Project: essays\./);
+    assert.match(ctx, /ships on weekdays only/);
+    assert.match(await call('save_memory', { summary: 'Decided the quillmark essay keeps the river chapter and drops the epilogue entirely.' }), /Saved to essays \([1-9]\d* new chunks\)/);
+    const [n] = await psql(`SELECT count(*)::int n FROM chunks WHERE project = 'essays'`);
+    assert.equal(n.n, 1);
+    assert.match(await call('search_memory', { query: 'quillmark essay river chapter epilogue' }), /quillmark/);
+
+    // claude.ai export: imported, indexed, searchable; a second import of the same file changes nothing.
+    const exp = join(dir, 'export'); mkdirSync(exp);
+    writeFileSync(join(exp, 'conversations.json'), JSON.stringify([{ uuid: 'u1', created_at: '2026-11-25T10:00:00Z', chat_messages: [
+      { sender: 'human', text: 'Talking in the desktop app about the brindlewick novel outline and its three timelines today.', created_at: '2026-11-25T10:00:00Z' },
+      { sender: 'assistant', text: 'For the brindlewick novel, keep the three timelines and reveal the second one in chapter four.', created_at: '2026-11-25T10:00:09Z' },
+    ] }]));
+    assert.match(await run(['import', 'claude-ai', exp]), /1 new, 0 grown, 0 rewritten.*[1-9]\d* new chunks, 0 errors/);
+    assert.match(await run(['import', 'claude-ai', exp]), /1 unchanged.* 0 new chunks/);
+    assert.match(await call('search_memory', { query: 'brindlewick novel timelines chapter four' }), /claude-ai[\s\S]*brindlewick/);
+    assert.match(await run(['index', '--sweep']), /0 transcripts with news/);         // notes and imports already indexed
+  } finally { await client?.close().catch(() => {}); emb.close(); }
+});

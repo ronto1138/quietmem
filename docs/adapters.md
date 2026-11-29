@@ -37,7 +37,9 @@ Add it to `src/adapters/index.js`, add a fixture under `test/fixtures/` with a f
 
 quietmem can still index their transcripts (with an adapter, via `quietmem index --sweep`), and the model can query
 memory through the MCP server (`quietmem mcp`). Automatic injection needs a prompt hook; where the harness has
-none, the MCP `recall_memory` tool is the fallback.
+none, the MCP `recall_memory` tool is the fallback, `get_context` stands in for a session-start hook, and
+`save_memory` lets the model write what it would otherwise lose. Harnesses that keep conversations in the cloud
+need an importer instead of an adapter: `quietmem import claude-ai` is the first (`src/notes.js`).
 
 ## Wanted
 

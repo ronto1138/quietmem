@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 import { chunkMessages } from './chunker.js';
 import { projectOf } from './projects.js';
 import { expandHome } from './config.js';
+import { internalSources } from './notes.js';
 
 const BLOCK = 64 * 1024 * 1024;
 
@@ -122,8 +123,8 @@ export async function indexFile(db, cfg, embedder, adapter, rawPath, sessionId =
 
 /** All transcript files from the configured sources, with what is already indexed. */
 export function listSources(cfg, getAdapter) {
-  const sources = cfg.index.sources.length ? cfg.index.sources
-    : [{ adapter: 'claude-code', dir: '~/.claude/projects' }];
+  const sources = [...(cfg.index.sources.length ? cfg.index.sources
+    : [{ adapter: 'claude-code', dir: '~/.claude/projects' }]), ...internalSources(cfg)];
   const out = [];
   for (const s of sources) {
     const adapter = getAdapter(s.adapter);
