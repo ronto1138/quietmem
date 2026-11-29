@@ -69,6 +69,15 @@ export const DEFAULTS = {
   projects: {
     rules: [],              // [{ match: '^/home/me/work/acme', label: 'acme' }]
   },
+  // Start-of-conversation context (MCP get_context, `quietmem context`): today's date plus these files.
+  context: {
+    files: [],              // e.g. ['~/notes/GLOBAL.md', '~/notes/{project}/MEMORY.md']; '{project}' is replaced
+    timezone: null,         // null = distill.timezone
+    maxChars: 20000,        // total characters of file content returned
+  },
+  import: {
+    claudeAi: { project: 'claude-ai' },   // project label for conversations imported from a claude.ai export
+  },
   distill: {
     command: ['claude', '-p', '--output-format', 'text'],   // any command that reads a prompt on stdin
     shell: false,           // true runs the command through a shell (Windows: needed for .cmd shims like claude.cmd)

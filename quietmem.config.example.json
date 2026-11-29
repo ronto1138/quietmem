@@ -12,21 +12,42 @@
   },
   "recall": {
     "budgetMs": 500,
-    "entities": ["acme-api", "billing-service", "jane"],
+    "entities": [
+      "acme-api",
+      "billing-service",
+      "jane"
+    ],
     "entitiesFile": "~/.quietmem/entities.txt"
   },
   "index": {
     "sources": [
-      { "adapter": "claude-code", "dir": "~/.claude/projects" }
+      {
+        "adapter": "claude-code",
+        "dir": "~/.claude/projects"
+      }
     ]
   },
   "projects": {
     "rules": [
-      { "match": "/work/acme", "label": "acme" }
+      {
+        "match": "/work/acme",
+        "label": "acme"
+      }
+    ]
+  },
+  "context": {
+    "files": [
+      "~/notes/GLOBAL.md",
+      "~/notes/{project}/MEMORY.md"
     ]
   },
   "distill": {
-    "command": ["claude", "-p", "--output-format", "text"],
+    "command": [
+      "claude",
+      "-p",
+      "--output-format",
+      "text"
+    ],
     "timezone": "America/New_York",
     "language": "English",
     "memoryIndex": "~/notes/{project}/MEMORY.md"

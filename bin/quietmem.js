@@ -43,12 +43,14 @@ Indexing
   quietmem index <file> [--adapter a]   index one transcript
   quietmem index --hook <adapter>       hook mode: read the event on stdin, index in the background
   quietmem tf                           rebuild term frequencies (run after big corpus changes)
+  quietmem import claude-ai <path>      index a claude.ai / Claude Desktop data export (folder or conversations.json)
 
 Recall
   quietmem recall --hook <adapter>      hook mode: read the prompt event on stdin, print fragments (or nothing)
   quietmem recall "text" [--debug]      try the gates on a prompt
   quietmem search "text" [--limit n] [--project p]   plain semantic search, no gates
-  quietmem mcp                          MCP server over stdio (search_memory, recall_memory)
+  quietmem context [--project p]        what get_context returns: today's date and the context files
+  quietmem mcp                          MCP server over stdio (search_memory, recall_memory, get_context, save_memory)
 
 Your data
   quietmem stats [--days n] [--json]    how often recall searched, injected or stayed quiet, and how fast
@@ -391,6 +393,43 @@ const commands = {
     if (flag('hooks')) { process.stdout.write('7. hooks: '); await installClaudeCode({ write: true }); }
     else console.log('7. hooks: run `quietmem install claude-code --write` for automatic recall in Claude Code (MCP clients: see README)');
     console.log('\nDone. Try: quietmem recall "what did we decide about <something you worked on>" --debug');
+  },
+
+  async context() {
+    const { buildContext } = await import('../src/context.js');
+    const { projectOf } = await import('../src/projects.js');
+    process.stdout.write(buildContext(cfg, { project: opt('project') || process.env.QUIETMEM_PROJECT || projectOf(process.cwd(), cfg, null) }));
+  },
+
+  async import() {
+    const [kind, input] = positional();
+    if (kind !== 'claude-ai' || !input) throw new Error('usage: quietmem import claude-ai <export folder | conversations.json>');
+    const { writeClaudeAiExport } = await import('../src/notes.js');
+    const { getAdapter } = await import('../src/adapters/index.js');
+    const { makeEmbedder } = await import('../src/embedder.js');
+    const { indexFile } = await import('../src/indexer.js');
+    const { makeLog } = await import('../src/log.js');
+    const log = makeLog(cfg, 'index', T0);
+    const r = writeClaudeAiExport(cfg, input);
+    const emb = makeEmbedder(cfg), adapter = getAdapter('jsonl');
+    let chunks = 0, errors = 0;
+    await withDb(async db => {
+      for (const c of r.changed) {
+        try {
+          // An edited conversation changed in the middle: the indexer only reads what was appended, so start over.
+          if (c.status === 'rewritten') {
+            await db.query('DELETE FROM chunks WHERE session_id = $1', [c.sessionId]);
+            await db.query('DELETE FROM index_state WHERE session_id = $1', [c.sessionId]);
+          }
+          const x = await indexFile(db, cfg, emb, adapter, c.path, c.sessionId);
+          log({ mode: 'import', ...x }); chunks += x.chunks || 0;
+        } catch (e) { errors++; log({ mode: 'import', session: c.sessionId, reason: 'error', err: String(e.message || e).slice(0, 200) }); }
+      }
+    });
+    const by = s => r.changed.filter(c => c.status === s).length;
+    console.log(`claude-ai: ${r.total} conversations, ${by('new')} new, ${by('grown')} grown, ${by('rewritten')} rewritten, ` +
+      `${r.total - r.skipped - r.changed.length} unchanged, ${r.skipped} empty; ${chunks} new chunks, ${errors} errors`);
+    if (errors) process.exitCode = 1;
   },
 
   async mcp() { await import('../src/mcp.js').then(m => m.serve(cfg)); },

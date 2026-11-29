@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+Memory for clients without hooks, starting with Claude Desktop and claude.ai.
+
+- **`get_context` MCP tool and `quietmem context`**: today's date in your time zone, the files in
+  `context.files` (`{project}` templates) and pending proposals: what a session-start hook would inject.
+- **`save_memory` MCP tool** (#8): the model saves a short summary; it goes to `<dataDir>/notes/<project>.jsonl`,
+  is indexed at once and reaches the nightly distiller. Text that looks like a secret is refused.
+- **`quietmem import claude-ai <export>`**: indexes a claude.ai / Claude Desktop data export, one JSONL file
+  per conversation. A newer export indexes only what grew; an edited conversation is dropped and indexed again.
+- The MCP server sends instructions telling the model when to call each tool.
+- `index --sweep` always reads the notes and imports folders.
+
 ## 0.2.2 — 2026-11-25
 
 - **Indexing skips repeats within a session.** A scheduled prompt (a `/loop` or cron watcher) sends the same
