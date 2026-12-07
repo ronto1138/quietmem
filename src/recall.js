@@ -110,6 +110,15 @@ export function prepare(prompt, cfg, { entities, tf }) {
   return { qTerms, named, intent, rare, lexTerms, isCommon, isVeryRare };
 }
 
+/**
+ * ORDER BY for the vector query. An approximate index filters *after* it collects its candidates
+ * (`ef_search` / `probes`), so `WHERE project = …` on a small project could return far fewer rows than asked
+ * (4 of 60 seen in practice). When the caller asks for one project, `+ 0` keeps the planner off the index and
+ * forces an exact scan of that project (75–250 ms on a 21k-chunk project). The recall hook is left on the index:
+ * it has a latency budget.
+ */
+export const vectorOrder = project => project ? '(embedding <=> $1::vector) + 0' : 'embedding <=> $1::vector';
+
 /** Vector + lexical candidates. `vec` is the query embedding. */
 export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], project, current } = {}) {
   const lit = '[' + vec.join(',') + ']';
@@ -118,7 +127,7 @@ export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], proje
   const { rows } = await db.query(
     `SELECT id, project, to_char(ts,'YYYY-MM-DD') d, 1 - (embedding <=> $1::vector) AS s, content
        FROM chunks WHERE ${where}
-      ORDER BY embedding <=> $1::vector LIMIT ${Number(cfg.recall.candidates) | 0}`, params);
+      ORDER BY ${vectorOrder(project)} LIMIT ${Number(cfg.recall.candidates) | 0}`, params);
   let all = rows;
   if (lexTerms.length) {
     const lp = [...params, lexTerms.join(' | ')];

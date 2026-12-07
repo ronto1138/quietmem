@@ -42,10 +42,14 @@ export const degenerate = t => {
  * @param {Array<{role:'user'|'assistant', text:string, ts?:string|null}>} messages
  * @param {{chunkChars:number, hardMax:number, overlap:number, minChars:number}} opt
  * @param {Date|null} skipBefore  messages at or before this time are already indexed
+ * @param {{perMessage?:boolean}} [mode]  perMessage: never merge neighbouring messages. For notes, where each
+ *   message is already a self-contained summary: merging two topics in one chunk lowers the similarity of both.
  * @returns {Array<{ts:string|null, content:string}>}
  */
-export function chunkMessages(messages, opt, skipBefore = null) {
-  const { chunkChars, hardMax, overlap, minChars } = opt;
+export function chunkMessages(messages, opt, skipBefore = null, { perMessage = false } = {}) {
+  const { chunkChars, hardMax, overlap } = opt;
+  // A note can be short (save_memory accepts 60 characters); on its own it must not fall under the minimum.
+  const minChars = perMessage ? Math.min(opt.minChars, 40) : opt.minChars;
   const chunks = [];
   let buf = [], size = 0, ts = null;
   const flush = () => {
@@ -69,6 +73,7 @@ export function chunkMessages(messages, opt, skipBefore = null) {
       buf.push(piece); size += plen;
       if (size >= chunkChars) flush();
     });
+    if (perMessage) flush();
   }
   flush();
   return chunks;

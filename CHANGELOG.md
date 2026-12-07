@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Searching one project returns what you asked for.** `quietmem search --project` and the MCP
+  `search_memory` with `project` could return far fewer rows than the limit (4 of 60 seen), because the
+  vector index filters by project after collecting its candidates. They now scan that project exactly
+  (75–250 ms on 21k chunks). Details in `docs/performance.md`.
+- **Notes are indexed one per chunk.** Short consecutive notes (`save_memory`, or summaries appended to
+  `<dataDir>/notes/<project>.jsonl` by other tools) were merged into one chunk of up to 1200 characters, so two
+  topics shared one embedding and both scored lower; one summary section was hard to find at all. Each note is
+  now its own chunk. Only new notes change; to re-chunk old ones, delete the notes sessions from `chunks`
+  and `index_state` and run `quietmem index --sweep`.
+
 ## 0.3.0 — 2026-11-29
 
 Memory for clients without hooks, starting with Claude Desktop and claude.ai.

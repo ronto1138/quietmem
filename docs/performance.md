@@ -44,6 +44,13 @@ insert. A rebuild of HNSW is only worth it after deleting or reloading a large s
 chunks took about 6 minutes with `maintenance_work_mem=1GB`; with the default 64 MB it is much slower.
 After a large delete, run `VACUUM ANALYZE chunks`: until then, queries can miss the latency budget.
 
+**Searching one project.** Both indexes filter *after* collecting their candidates, so `WHERE project = …`
+can return far fewer rows than asked when the project is a small share of the corpus (we saw 4 of 60).
+`quietmem search --project` and the MCP `search_memory` with `project` therefore scan that project exactly
+(`ORDER BY (embedding <=> q) + 0`): 75–250 ms on a 21k-chunk project, and always the number asked. The recall
+hook stays on the index because of its budget; with `recall.scope: 'project'` on pgvector 0.8 or later,
+`SET hnsw.iterative_scan = relaxed_order` is the better fix.
+
 ## The embedding model must stay loaded
 
 Ollama unloads idle models; loading one takes seconds, far over budget. quietmem asks Ollama to keep the model
