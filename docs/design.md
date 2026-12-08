@@ -64,7 +64,8 @@ unusual name: a summary section titled with a client's name ranked around 4,000t
 that client. Two ranked lists are fused by position (Reciprocal Rank Fusion, k = 60):
 
 - **vector:** the 50 nearest chunks (exact within one project, see `docs/performance.md`);
-- **lexical:** the chunks that contain the query's rare words (3 letters and up, stopwords out, rare by the
+- **lexical:** the chunks that contain the query's rare words (3 letters and up in any alphabet, 2 in Hangul;
+  pairs and segmented words of Chinese, Japanese or Thai through `chunks.dense`; stopwords out; rare by the
   same `rarePct` rule as above). Each word counts with its IDF, `ln(N / (df + 1))`; Postgres' `ts_rank` has
   no IDF and would weigh a common word like a name. Ties go to the nearer vector.
 

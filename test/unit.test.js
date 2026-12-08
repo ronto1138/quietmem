@@ -302,14 +302,20 @@ test('import claude-ai: messages to JSONL; new, unchanged, grown and rewritten c
 });
 
 test('hybrid search terms: short names kept, stopwords dropped, weighted by IDF', () => {
-  assert.deepEqual(lexTerms('¿Qué quedó pendiente con Zed Box y Kai?'), ['pendiente', 'zed', 'box', 'kai']);
-  assert.deepEqual(lexTerms('What did the team say about the API?'), ['did', 'team', 'say', 'api']);
+  const keys = t => lexTerms(t).map(x => x.key);
+  assert.deepEqual(keys('¿Qué quedó pendiente con Zed Box y Kai?'), ['pendiente', 'zed', 'box', 'kai']);
+  assert.deepEqual(keys('What did the team say about the API?'), ['did', 'team', 'say', 'api']);
+  assert.deepEqual(keys('acme-api.io deploy'), ['acme', 'api', 'deploy']);                 // parts on their own
+  assert.deepEqual(lexTerms('Иван и Straße'), [                                          // any alphabet; raw keeps ß
+    { key: 'иван', raw: 'иван', dense: false }, { key: 'strasse', raw: 'straße', dense: false }]);
+  assert.deepEqual(lexTerms('王伟决定').map(x => [x.key, x.dense]), [['王伟', true], ['伟决', true], ['决定', true]]);
   const cfg = merge(DEFAULTS, {});
   const tf = { chunks: 10000, df: { pendiente: 900, box: 120 } };
   const w = weightedTerms('¿Qué quedó pendiente con Zed Box y Kai?', cfg, tf);
   assert.deepEqual(w.map(x => x.t), ['zed', 'kai', 'box']);              // pendiente is common (>= 3%)
   assert.ok(w[0].w > w[2].w);
   assert.deepEqual(weightedTerms('Zed Box', cfg, null).map(x => x.w), [1, 1]);   // no term frequencies yet
+  assert.deepEqual(weightedTerms('Pérez Kai', cfg, null).map(x => x.q), ['perez', 'kai']);   // folded as the FTS index folds
 });
 
 test('entities: multi-word and dotted names match the same words in a row', () => {

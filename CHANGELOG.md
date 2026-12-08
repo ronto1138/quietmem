@@ -21,7 +21,8 @@ the exact-match lane for Chinese, Japanese and Thai needs the new column.
   vectors and the chunks that contain the query's rare words, fused by rank (Reciprocal Rank Fusion, k = 60).
   Each word weighs by its IDF from `quietmem tf`, so a common word does not count like a proper name. An
   embedding gives little weight to a short, unusual name: on a real corpus, sections that such a name should
-  find moved from rank 250 and 21 to 3. Words of 3 letters and up count, minus a short stopword list.
+  find moved from rank 250 and 21 to 3. Words of 3 letters and up count in any alphabet, minus a short stopword list;
+  Chinese, Japanese and Thai go through `chunks.dense`.
   `quietmem search` prints the terms it used and each hit's rank in both lists. The recall hook and
   `recall_memory` keep their gates and do not change. Details in `docs/design.md`.
 - **Searching one project returns what you asked for.** `quietmem search --project` and the MCP

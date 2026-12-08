@@ -123,8 +123,6 @@ export function terms(text, extraStopwords = null) {
   return out;
 }
 
-// Tokens used for the entity gate (keeps hyphenated names whole).
-
 // 3- and 4-letter words that never tell one fragment from another, for lexTerms. STOP only matters for
 // terms(), which already drops anything shorter than 5 letters.
 const SHORT_STOP = new Set(`
@@ -135,13 +133,25 @@ const SHORT_STOP = new Set(`
   tan asi aun ver vez dar dia mes ano hoy van vas voy soy eres
 `.split(/\s+/).filter(Boolean));
 
-// Terms for the lexical half of hybrid search: 3 letters and up, because a short proper name (a client
-// called "Zed Box", a person called "Kai") is exactly what an embedding does not weigh. Only [a-z0-9], so
-// they are safe inside SQL.
+/**
+ * Terms for the lexical half of hybrid search: 3 letters and up (Hangul 2), because a short proper name (a
+ * client called "Zed Box", a person called "Kai") is exactly what an embedding does not weigh. Parts of
+ * hyphenated or dotted words count on their own. Each term has its key (norm(): term frequencies) and its
+ * raw form, lowercased with accents (what the database holds); `dense` marks pairs and segmented words of
+ * scripts without spaces, which live in chunks.dense. Only letters, marks and digits.
+ */
 export function lexTerms(text) {
-  const out = new Set();
-  for (const w of norm(text).match(/[a-z0-9]+/g) || [])
-    if (w.length >= 3 && !STOP.has(w) && !SHORT_STOP.has(w)) out.add(w);
-  return [...out];
+  const out = new Map();
+  for (const { kind, raw, key } of words(text)) {
+    if (kind === 'cjk') { if (!CJK_STOP.has(key) && !STOP.has(key) && !out.has(key)) out.set(key, { key, raw, dense: true }); continue; }
+    for (const part of raw.split(/[-_.]/)) {
+      const k = norm(part);
+      if (!/^[\p{L}\p{M}\p{N}]+$/u.test(part) || cps(k) < (/\p{sc=Hangul}/u.test(k) ? 2 : 3)) continue;
+      if (!STOP.has(k) && !SHORT_STOP.has(k) && !out.has(k)) out.set(k, { key: k, raw: part, dense: false });
+    }
+  }
+  return [...out.values()];
 }
+
+// Tokens used for the entity gate (keeps hyphenated names whole).
 export const tokens = text => norm(text).match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:-[\p{L}\p{M}\p{N}]+)*/gu) || [];

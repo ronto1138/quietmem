@@ -24,7 +24,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { terms, tokens, norm, words, NOSPACE, lexTerms } from './terms.js';
 import { redact } from './redact.js';
-import { FTS, ftsForm, searchSettings } from './db.js';
+import { FTS, ftsForm, hasDense, searchSettings } from './db.js';
 
 const NOSPACE_G = new RegExp(NOSPACE.source, 'gu');
 
@@ -234,8 +234,8 @@ export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], proje
 export function weightedTerms(query, cfg, tf) {
   const r = cfg.recall, N = tf?.chunks || 0, df = tf?.df || {};
   return lexTerms(query)
-    .filter(t => (df[t] || 0) < Math.max(r.minDf ?? 30, N * r.rarePct))
-    .map(t => ({ t, w: N ? Math.log(N / ((df[t] || 0) + 1)) : 1 }))
+    .filter(x => (df[x.key] || 0) < Math.max(r.minDf ?? 30, N * r.rarePct))
+    .map(x => ({ t: x.key, q: x.dense ? x.raw : ftsForm(x.raw), dense: x.dense, w: N ? Math.log(N / ((df[x.key] || 0) + 1)) : 1 }))
     .sort((a, b) => b.w - a.w)
     .slice(0, 8);
 }
@@ -256,16 +256,29 @@ export async function hybrid(db, cfg, vec, query, tf, { project, current, limit 
   const params = ['[' + vec.join(',') + ']'];
   const where = `${scopeWhere(cfg, { project, current }, params)} AND embedding IS NOT NULL`;
   const k = Math.max(Number(limit) | 0, 50);
-  const terms = weightedTerms(query, cfg, tf);
+  let terms = weightedTerms(query, cfg, tf);
+  // Words of scripts without spaces are only findable through chunks.dense (a database from before 0.4.0
+  // lacks it until `quietmem init`).
+  if (terms.some(x => x.dense) && !(await hasDense(db))) terms = terms.filter(x => !x.dense);
   const vecSql = `SELECT id, row_number() OVER (ORDER BY dist) rv FROM (
       SELECT id, embedding <=> $1::vector dist FROM chunks WHERE ${where} ORDER BY ${vectorOrder(project)} LIMIT ${k}) a`;
   let fused;
   if (!terms.length) fused = `f AS (SELECT id, 1.0 / (${RRF_K} + rv) s, rv, NULL::bigint rl FROM (${vecSql}) v)`;
   else {
+    const p = v => { params.push(v); return `$${params.length}`; };
+    const fts = terms.filter(x => !x.dense), dense = terms.filter(x => x.dense);
+    // One tsquery per term, all as parameters; the filter ORs them so each index (GIN on FTS, GIN on dense)
+    // is used.
+    const hit = new Map(terms.map(x => [x, x.dense ? `coalesce(dense, '{}') @> ARRAY[${p(x.q)}]::text[]`
+                                                     : `tv @@ to_tsquery('simple', ${p(x.q)})`]));
+    const any = [
+      fts.length && `${FTS} @@ to_tsquery('simple', ${p(fts.map(x => x.q).join(' | '))})`,
+      dense.length && `dense && ${p(dense.map(x => x.q))}::text[]`,
+    ].filter(Boolean).join(' OR ');
     // tsvector computed once per row (MATERIALIZED); recomputing it per term cost seconds.
-    const score = terms.map(x => `(tv @@ to_tsquery('simple', '${x.t}'))::int * ${x.w.toFixed(3)}`).join(' + ');
-    fused = `m AS MATERIALIZED (SELECT id, embedding, ${FTS} tv FROM chunks
-        WHERE ${where} AND ${FTS} @@ to_tsquery('simple', '${terms.map(x => x.t).join(' | ')}')),
+    const score = terms.map(x => `(${hit.get(x)})::int * ${x.w.toFixed(3)}`).join(' + ');
+    fused = `m AS MATERIALIZED (SELECT id, embedding, ${FTS} tv${dense.length ? ', dense' : ''} FROM chunks
+        WHERE ${where} AND (${any})),
       v AS (${vecSql}),
       l AS (SELECT id, row_number() OVER (ORDER BY r DESC, dist) rl FROM (
         SELECT id, ${score} r, embedding <=> $1::vector dist FROM m ORDER BY r DESC, dist LIMIT ${k}) b),
