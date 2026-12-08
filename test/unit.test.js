@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { terms, norm } from '../src/terms.js';
+import { terms, norm, lexTerms } from '../src/terms.js';
 import { redact, looksLikeSecret } from '../src/redact.js';
 import { chunkMessages, splitLong, degenerate } from '../src/chunker.js';
 import { DEFAULTS, merge, maskUrl } from '../src/config.js';
-import { prepare, pick, render } from '../src/recall.js';
+import { prepare, pick, render, weightedTerms } from '../src/recall.js';
 import { projectOf } from '../src/projects.js';
 import claudeCode from '../src/adapters/claude-code.js';
 import jsonl from '../src/adapters/jsonl.js';
@@ -299,4 +299,15 @@ test('import claude-ai: messages to JSONL; new, unchanged, grown and rewritten c
   assert.deepEqual(r.changed.map(x => x.status), ['rewritten']);
   assert.match(readFileSync(r.changed[0].path, 'utf8'), /edited/);
   assert.throws(() => writeClaudeAiExport(c, join(dir, 'export.zip')), /unzip/);
+});
+
+test('hybrid search terms: short names kept, stopwords dropped, weighted by IDF', () => {
+  assert.deepEqual(lexTerms('¿Qué quedó pendiente con Zed Box y Kai?'), ['pendiente', 'zed', 'box', 'kai']);
+  assert.deepEqual(lexTerms('What did the team say about the API?'), ['did', 'team', 'say', 'api']);
+  const cfg = merge(DEFAULTS, {});
+  const tf = { chunks: 10000, df: { pendiente: 900, box: 120 } };
+  const w = weightedTerms('¿Qué quedó pendiente con Zed Box y Kai?', cfg, tf);
+  assert.deepEqual(w.map(x => x.t), ['zed', 'kai', 'box']);              // pendiente is common (>= 3%)
+  assert.ok(w[0].w > w[2].w);
+  assert.deepEqual(weightedTerms('Zed Box', cfg, null).map(x => x.w), [1, 1]);   // no term frequencies yet
 });

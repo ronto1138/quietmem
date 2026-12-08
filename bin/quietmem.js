@@ -48,7 +48,7 @@ Indexing
 Recall
   quietmem recall --hook <adapter>      hook mode: read the prompt event on stdin, print fragments (or nothing)
   quietmem recall "text" [--debug]      try the gates on a prompt
-  quietmem search "text" [--limit n] [--project p]   plain semantic search, no gates
+  quietmem search "text" [--limit n] [--project p]   hybrid search (vector + rare terms), no gates
   quietmem context [--project p]        what get_context returns: today's date and the context files
   quietmem mcp                          MCP server over stdio (search_memory, recall_memory, get_context, save_memory)
 
@@ -208,8 +208,13 @@ const commands = {
     const { redact } = await import('../src/redact.js');
     const { makeEmbedder } = await import('../src/embedder.js');
     const vec = await makeEmbedder(cfg).query(text);
-    const rows = await withDb(async db => { await db.query(R.searchSettings(cfg)); return R.candidates(db, cfg, vec, { lexTerms: [], project: opt('project') }); });
-    for (const r of rows.slice(0, Number(opt('limit', 8)))) console.log(`\n— ${r.d} · ${r.project} · ${r.s.toFixed(3)}\n${redact(r.content).slice(0, 600)}`);
+    const { terms, rows } = await withDb(async db => {
+      await db.query(R.searchSettings(cfg));
+      return R.hybrid(db, cfg, vec, text, R.loadTermFrequencies(cfg), { project: opt('project'), limit: Number(opt('limit', 8)) });
+    });
+    console.log(`text terms: ${terms.join(', ') || 'none'}`);
+    const rank = v => v ?? '-';
+    for (const r of rows) console.log(`\n— ${r.d} · ${r.project} · ${r.s.toFixed(3)} (vector ${rank(r.rv)} · text ${rank(r.rl)})\n${redact(r.content).slice(0, 600)}`);
   },
 
   async tf() {

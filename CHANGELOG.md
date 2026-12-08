@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Search finds rare names.** `quietmem search` and the MCP `search_memory` are now hybrid: the nearest
+  vectors and the chunks that contain the query's rare words, fused by rank (Reciprocal Rank Fusion, k = 60).
+  Each word weighs by its IDF from `quietmem tf`, so a common word does not count like a proper name. An
+  embedding gives little weight to a short, unusual name: on a real corpus, sections that such a name should
+  find moved from rank 250 and 21 to 3. Words of 3 letters and up count, minus a short stopword list.
+  `quietmem search` prints the terms it used and each hit's rank in both lists. The recall hook and
+  `recall_memory` keep their gates and do not change. Details in `docs/design.md`.
 - **Searching one project returns what you asked for.** `quietmem search --project` and the MCP
   `search_memory` with `project` could return far fewer rows than the limit (4 of 60 seen), because the
   vector index filters by project after collecting its candidates. They now scan that project exactly
