@@ -5,11 +5,11 @@
 // session on every change was what made the first version of this slow (23k chunks, 9 minutes a night).
 
 import { openSync, readSync, fstatSync, closeSync, statSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { chunkMessages } from './chunker.js';
 import { projectOf } from './projects.js';
 import { expandHome } from './config.js';
-import { internalSources } from './notes.js';
+import { internalSources, notesDir } from './notes.js';
 
 const BLOCK = 64 * 1024 * 1024;
 
@@ -76,6 +76,7 @@ export async function indexFile(db, cfg, embedder, adapter, rawPath, sessionId =
       skipBefore = m.mx;
     }
     let total = 0, bytes = 0;
+    const isNote = path.startsWith(resolve(expandHome(notesDir(cfg))) + sep);
     for (let round = 0; round < 1000; round++) {
       const { lines, next } = readBlock(path, offset);
       if (next === offset) break;
@@ -88,7 +89,7 @@ export async function indexFile(db, cfg, embedder, adapter, rawPath, sessionId =
       // No repeats within a session: a scheduled prompt (a /loop or cron watcher) sends the same message every
       // few minutes, and one real session reached 717 copies of one chunk, which crowded out recall. Skip what
       // the session already has and what repeats inside this block; neither is embedded.
-      const all = chunkMessages(messages, cfg.index, skipBefore);
+      const all = chunkMessages(messages, cfg.index, skipBefore, { perMessage: isNote });
       const { rows: have } = all.length ? await db.query(
         'SELECT DISTINCT content FROM chunks WHERE session_id = $1 AND content = ANY($2::text[])',
         [sessionId, all.map(c => c.content)]) : { rows: [] };

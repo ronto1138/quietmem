@@ -54,6 +54,17 @@ test('chunker: splits long text with overlap and drops degenerate blobs', () => 
   assert.equal(chunks[0].ts, '2026-11-20T10:00:00Z');
 });
 
+test('chunker: notes keep one message per chunk, short ones included', () => {
+  const notes = [
+    { role: 'assistant', text: '[Call summary: Acme] Domain to buy: acme-funding.com; info@ mailbox pending.' },
+    { role: 'assistant', text: '[Call summary: Zorvantil] Copy approved; launch waits for the logo.' },
+  ];
+  assert.equal(chunkMessages(notes, DEFAULTS.index).length, 1);                           // a transcript merges them
+  const c = chunkMessages(notes, DEFAULTS.index, null, { perMessage: true });
+  assert.equal(c.length, 2);
+  assert.match(c[1].content, /^ASSISTANT: \[Call summary: Zorvantil\]/);
+});
+
 test('chunker: skipBefore drops already-indexed messages', () => {
   const msgs = [
     { role: 'user', text: 'old message about the staging database migration plan, long enough to count', ts: '2026-11-01T10:00:00Z' },
@@ -146,6 +157,12 @@ test('scope: private projects are hidden from other sessions, visible in their o
   const only = merge(DEFAULTS, { recall: { scope: 'project' } });
   assert.equal(scopeWhere(only, { current: null }, p), 'session_id IS DISTINCT FROM $2 AND project = $3');
   assert.equal(p[2], null);                                                                      // unknown project: nothing
+});
+
+test('search in one project scans exactly; everything else uses the index', async () => {
+  const { vectorOrder } = await import('../src/recall.js');
+  assert.equal(vectorOrder('acme'), '(embedding <=> $1::vector) + 0');   // an index filters after its candidates
+  assert.equal(vectorOrder(undefined), 'embedding <=> $1::vector');
 });
 
 test('entities: project labels count, unless they are common words', async () => {
