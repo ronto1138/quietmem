@@ -2,11 +2,27 @@
 
 ## Unreleased
 
+**Upgrading:** run `quietmem init`, then `quietmem tf`. Indexing and recall keep working before that, but
+the exact-match lane for Chinese, Japanese and Thai needs the new column.
+
+- **Any alphabet.** Terms, rarity and the entity gate used to keep only `a–z` and digits once accents were
+  stripped: Cyrillic, Greek, Arabic, Hebrew, Devanagari, Hangul, Chinese, Japanese and Thai produced no terms
+  at all, so recall never fired, and letters like ß or ł broke words apart. Now any alphabet works, and those
+  letters are folded (ß → ss, ł → l). Terms of Latin-script text are unchanged (checked on every line of
+  this repository against the previous tokenizer), so existing term frequencies stay valid.
+- **Chinese and Japanese as character pairs, Thai, Lao, Khmer and Myanmar with `Intl.Segmenter`.** Pairs
+  rather than a segmenter for Chinese and Japanese, because the segmenter splits names (王伟 → 王 | 伟).
+  Entity names in these scripts match anywhere in the prompt. The short-prompt gate counts one of their
+  characters as three Latin ones.
+- **`chunks.dense`**: the pairs and segmented words, GIN-indexed, for the exact-match lane (Postgres' text
+  search sees a whole Chinese sentence as one word). 0.5 ms on 60k chunks, against 0.3–1.2 s for a substring
+  scan. `quietmem tf` fills it for chunks indexed before; `doctor` warns until `init` has added it.
 - **Search finds rare names.** `quietmem search` and the MCP `search_memory` are now hybrid: the nearest
   vectors and the chunks that contain the query's rare words, fused by rank (Reciprocal Rank Fusion, k = 60).
   Each word weighs by its IDF from `quietmem tf`, so a common word does not count like a proper name. An
   embedding gives little weight to a short, unusual name: on a real corpus, sections that such a name should
-  find moved from rank 250 and 21 to 3. Words of 3 letters and up count, minus a short stopword list.
+  find moved from rank 250 and 21 to 3. Words of 3 letters and up count in any alphabet, minus a short stopword list;
+  Chinese, Japanese and Thai go through `chunks.dense`.
   `quietmem search` prints the terms it used and each hit's rank in both lists. The recall hook and
   `recall_memory` keep their gates and do not change. Details in `docs/design.md`.
 - **Searching one project returns what you asked for.** `quietmem search --project` and the MCP
@@ -18,6 +34,18 @@
   topics shared one embedding and both scored lower; one summary section was hard to find at all. Each note is
   now its own chunk. Only new notes change; to re-chunk old ones, delete the notes sessions from `chunks`
   and `index_state` and run `quietmem index --sweep`.
+- **Intent patterns and stopwords in ten languages**: English and Spanish as before, plus Portuguese, French,
+  German, Italian, Russian, Chinese, Japanese and Korean ("o que decidimos", "qu'est-ce qu'on a décidé",
+  "was haben wir beschlossen", "что мы решили", "我们决定了", "何を決めた", "어떻게 결정했지"...).
+  None of 30 everyday English and Spanish prompts opens the gate, as before, and the stopwords drop no
+  English or Spanish content word. See docs/design.md, "Languages".
+- **Multi-word entities now open the gate.** `"Juan Pérez"`, `"billing service"` or `"acme.io"` in
+  `recall.entities` never matched before, because prompts were compared one word at a time. They now match
+  when their words appear in a row. Single-word matching is unchanged.
+- **`quietmem tf` reads the corpus in pages** of 5,000 chunks instead of loading all of it at once, so memory
+  stays flat as the index grows.
+- Recall never injects the header alone when no fragment fits in `maxChars`.
+- Tests: unit tests for the above; the end-to-end test also runs `quietmem search`.
 
 ## 0.3.0 — 2026-11-29
 
