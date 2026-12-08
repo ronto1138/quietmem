@@ -22,7 +22,7 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { terms, tokens, norm } from './terms.js';
+import { terms, tokens, norm, lexTerms } from './terms.js';
 import { redact } from './redact.js';
 import { FTS, searchSettings } from './db.js';
 
@@ -139,6 +139,58 @@ export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], proje
     all = all.concat(lex.filter(r => !have.has(String(r.id))));
   }
   return all.map(r => ({ ...r, s: Number(r.s) })).sort((a, b) => b.s - a.s);
+}
+
+/**
+ * Query terms for hybrid search, each weighted by IDF. A term is kept only if it is rare by the same rule
+ * prepare() uses; without `quietmem tf` every term counts as rare and weighs 1.
+ */
+export function weightedTerms(query, cfg, tf) {
+  const r = cfg.recall, N = tf?.chunks || 0, df = tf?.df || {};
+  return lexTerms(query)
+    .filter(t => (df[t] || 0) < Math.max(r.minDf ?? 30, N * r.rarePct))
+    .map(t => ({ t, w: N ? Math.log(N / ((df[t] || 0) + 1)) : 1 }))
+    .sort((a, b) => b.w - a.w)
+    .slice(0, 8);
+}
+
+export const RRF_K = 60;
+
+/**
+ * Explicit search (`quietmem search`, MCP search_memory): no precision gates, but hybrid. Two ranked lists are
+ * fused by position (Reciprocal Rank Fusion, k = 60):
+ *   - vector: the k nearest chunks;
+ *   - lexical: chunks containing the query's rare terms, scored by the sum of their IDF weights (ts_rank
+ *     ignores IDF, so a common word would weigh as much as a rare name). Ties go to the nearer vector: a
+ *     header repeated in many chunks ties them all.
+ * Measured on a real corpus: sections that a rare proper name should find moved from rank 250 and 21 to 3.
+ * Rows carry rv / rl, their rank in each list (null when absent from it).
+ */
+export async function hybrid(db, cfg, vec, query, tf, { project, current, limit = 8 } = {}) {
+  const params = ['[' + vec.join(',') + ']'];
+  const where = `${scopeWhere(cfg, { project, current }, params)} AND embedding IS NOT NULL`;
+  const k = Math.max(Number(limit) | 0, 50);
+  const terms = weightedTerms(query, cfg, tf);
+  const vecSql = `SELECT id, row_number() OVER (ORDER BY dist) rv FROM (
+      SELECT id, embedding <=> $1::vector dist FROM chunks WHERE ${where} ORDER BY ${vectorOrder(project)} LIMIT ${k}) a`;
+  let fused;
+  if (!terms.length) fused = `f AS (SELECT id, 1.0 / (${RRF_K} + rv) s, rv, NULL::bigint rl FROM (${vecSql}) v)`;
+  else {
+    // tsvector computed once per row (MATERIALIZED); recomputing it per term cost seconds.
+    const score = terms.map(x => `(tv @@ to_tsquery('simple', '${x.t}'))::int * ${x.w.toFixed(3)}`).join(' + ');
+    fused = `m AS MATERIALIZED (SELECT id, embedding, ${FTS} tv FROM chunks
+        WHERE ${where} AND ${FTS} @@ to_tsquery('simple', '${terms.map(x => x.t).join(' | ')}')),
+      v AS (${vecSql}),
+      l AS (SELECT id, row_number() OVER (ORDER BY r DESC, dist) rl FROM (
+        SELECT id, ${score} r, embedding <=> $1::vector dist FROM m ORDER BY r DESC, dist LIMIT ${k}) b),
+      f AS (SELECT id, coalesce(1.0 / (${RRF_K} + rv), 0) + coalesce(1.0 / (${RRF_K} + rl), 0) s, rv, rl
+            FROM v FULL JOIN l USING (id))`;
+  }
+  const { rows } = await db.query(
+    `WITH ${fused}
+     SELECT c.id, c.project, to_char(c.ts,'YYYY-MM-DD') d, 1 - (c.embedding <=> $1::vector) AS s, f.rv, f.rl, c.content
+       FROM f JOIN chunks c USING (id) ORDER BY f.s DESC, f.id DESC LIMIT ${Number(limit) | 0}`, params);
+  return { terms: terms.map(x => x.t), rows: rows.map(r => ({ ...r, s: Number(r.s) })) };
 }
 
 /** Apply the similarity/term filters to candidate rows. */

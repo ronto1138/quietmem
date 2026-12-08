@@ -56,6 +56,26 @@ Yours will differ. To tune:
 If you do this on a corpus in another language, please share the numbers in an issue: it is the most
 useful contribution after adapters.
 
+## Explicit search is hybrid
+
+`quietmem search` and the MCP `search_memory` answer a question someone asked on purpose, so they skip the
+gates. They do not rely on the vector alone, though. An embedding model gives little weight to a short,
+unusual name: a summary section titled with a client's name ranked around 4,000th for a question that named
+that client. Two ranked lists are fused by position (Reciprocal Rank Fusion, k = 60):
+
+- **vector:** the 50 nearest chunks (exact within one project, see `docs/performance.md`);
+- **lexical:** the chunks that contain the query's rare words (3 letters and up, stopwords out, rare by the
+  same `rarePct` rule as above). Each word counts with its IDF, `ln(N / (df + 1))`; Postgres' `ts_rank` has
+  no IDF and would weigh a common word like a name. Ties go to the nearer vector.
+
+A chunk high on either list surfaces; one high on both comes first. A query with no rare words is plain vector
+search. `quietmem search` prints the words it used and each hit's rank in both lists (`vector 3 · text 1`),
+which is the quickest way to see why something did or did not come up.
+
+One pitfall when you feed quietmem from other tools: a header repeated in every chunk (say, the list of
+clients on a call, written into each block of its transcript) makes all those chunks tie on the lexical
+list, and the one chunk that is really about that name sinks. Name things where they are discussed.
+
 ## Indexing
 
 Transcripts are read incrementally from the last byte offset (`index_state`), in 64 MB blocks, so a

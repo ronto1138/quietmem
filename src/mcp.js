@@ -2,7 +2,7 @@
 // Claude Desktop, ...). Clients without prompt hooks cannot inject memory automatically, so the model
 // asks for it through these tools.
 //
-//   search_memory   plain semantic + lexical search, no precision gates (the model asked explicitly)
+//   search_memory   hybrid search (vector + rare query terms, recall.hybrid), no precision gates (the model asked explicitly)
 //   recall_memory   the same gated recall the hooks use: returns nothing unless it is confident
 //   get_context     today's date and the context files (what a session-start hook would inject)
 //   save_memory     the model writes a summary worth remembering; it is indexed at once (src/notes.js)
@@ -50,9 +50,13 @@ export async function serve(cfg) {
     'Search past conversations with the user (all projects unless one is given). Use it when the user refers to earlier work, decisions or context you do not have.',
     { query: z.string().min(3), limit: z.number().int().min(1).max(20).optional(), project: z.string().optional() },
     async ({ query, limit = 8, project }) => {
-      const rows = (await rowsFor(query, { lexTerms: [], project })).slice(0, limit);
+      const vec = await emb.query(query.slice(0, 2000));
+      const db = await connect(cfg);
+      let rows;
+      try { await db.query(R.searchSettings(cfg)); ({ rows } = await R.hybrid(db, cfg, vec, query, tf, { project, current, limit })); }
+      finally { await db.end().catch(() => {}); }
       if (!rows.length) return text('No matching fragments.');
-      return text(rows.map(r => `— ${r.d} · ${r.project} · similarity ${r.s.toFixed(2)}\n${redact(r.content).slice(0, 900)}`).join('\n\n'));
+      return text(rows.map(r => `— ${r.d} · ${r.project} · similarity ${r.s.toFixed(2)}${r.rl ? ' · matches text' : ''}\n${redact(r.content).slice(0, 900)}`).join('\n\n'));
     });
 
   server.tool('recall_memory',

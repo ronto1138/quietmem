@@ -81,7 +81,7 @@ just said, in the background. To do it separately: `quietmem install claude-code
 | Tool | What the model does with it |
 |---|---|
 | `get_context` | Once at the start: today's date, the files in `context.files` (your standing notes, the project's memory) and pending proposals. What a session-start hook would inject |
-| `search_memory` | Plain search when the user refers to earlier work |
+| `search_memory` | Hybrid search (meaning + rare words of the query) when the user refers to earlier work |
 | `recall_memory` | The same gated recall the hooks use: nothing unless it is confident |
 | `save_memory` | Saves a short summary of something worth remembering; it is indexed at once and the nightly distiller sees it |
 
@@ -128,7 +128,7 @@ labels). Logs hold counts and timings only, never prompt or fragment text. See
 | `quietmem index <file> [--adapter jsonl]` | Index one transcript |
 | `quietmem tf` | Rebuild term frequencies (after big corpus changes) |
 | `quietmem recall "text" [--debug] [--project p]` | See what the gates would do with a message |
-| `quietmem search "text" [--project p]` | Plain semantic search, no gates |
+| `quietmem search "text" [--project p]` | Hybrid search (vector + rare terms), no gates; shows each hit's rank in both lists |
 | `quietmem stats [--days n] [--json]` | How often recall searched, injected or stayed quiet, and how fast |
 | `quietmem forget ... [--yes]` | Delete indexed chunks by session, project or date (dry run without `--yes`) |
 | `quietmem mcp` | MCP server over stdio (`get_context`, `search_memory`, `recall_memory`, `save_memory`) |
