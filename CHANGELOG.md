@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-08
 
 **Upgrading:** run `quietmem init`, then `quietmem tf`. Indexing and recall keep working before that, but
 the exact-match lane for Chinese, Japanese and Thai needs the new column.
