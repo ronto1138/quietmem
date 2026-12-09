@@ -61,7 +61,7 @@ export async function serve(cfg) {
     async ({ message }) => {
       const q = R.prepare(message, cfg, { entities, tf });
       if (q.stop) return text(`No recall (${q.stop}).`);
-      const rows = await withVec(message, (db, vec) => R.candidates(db, cfg, vec, { lexTerms: q.lexTerms, current }));
+      const rows = await withVec(message, (db, vec) => R.candidates(db, cfg, vec, { lexTerms: q.lexTerms, current, prompt: message, tf }));
       return text(R.render(R.pick(rows, cfg, q), cfg).text || 'No recall (no_match).');
     });
 

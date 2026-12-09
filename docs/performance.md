@@ -25,7 +25,12 @@ pressure).
 - Rough sizing with 768-dim embeddings: we measured ~4 KB of IVFFlat index per chunk (204 MB for 52k
   chunks); HNSW is larger because it also stores graph links. Check the real size with `quietmem doctor` and
   keep `shared_buffers` comfortably above it.
-- To warm it by hand: `SELECT pg_prewarm('chunks_embedding_idx');`
+- To warm it by hand: `quietmem warm` (since 0.5.0 it also prewarms the vector and text indexes and the
+  table, when `pg_prewarm` is installed), or `SELECT pg_prewarm('chunks_embedding_idx');`. When a recall runs
+  out of budget after its embedding arrived (a cold index), the hook starts a detached `quietmem warm`. On a
+  machine that reclaims memory hard, scheduling `quietmem warm` every few minutes keeps recall fast.
+- `quietmem stats` and `quietmem doctor` warn when more than 30% of the last 40 searches ran out of budget,
+  or none of them injected anything.
 
 ## HNSW over IVFFlat, and `efSearch`
 

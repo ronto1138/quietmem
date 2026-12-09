@@ -35,6 +35,10 @@ export const DEFAULTS = {
     minChars: 25,
     minWords: 4,
     candidates: 30,
+    // Candidates come from hybrid search (vector + the prompt's rare terms, fused by rank), as in `quietmem
+    // search`. false = the nearest vectors plus an exact-match lane for very rare terms (before 0.5.0).
+    hybrid: true,
+    hybridRarePct: 0.01,    // terms for the hook's text half: < 1% of chunks (at 3%, common-ish words cost latency)
     maxFragments: 4,
     fragmentChars: 700,
     maxChars: 4800,

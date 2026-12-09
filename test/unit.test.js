@@ -201,6 +201,16 @@ test('stats: outcomes, injection ratio and latency from the recall log', async (
   assert.equal(s.overBudget, 1);
   assert.equal(s.ms.max, 501);
   assert.equal(s.phases.embed, 90);
+  assert.deepEqual(s.warnings, []);                                   // too few searches to judge
+});
+
+test('stats: warns when recall keeps running out of budget or never injects', async () => {
+  const { warnings } = await import('../src/stats.js');
+  const ok = { injected: 1 }, cut = { injected: 0, reason: 'budget' }, miss = { injected: 0, reason: 'no_match' };
+  assert.deepEqual(warnings([...Array(8).fill(ok), ...Array(2).fill(cut)]), []);          // 20% cut: fine
+  assert.match(warnings([...Array(6).fill(ok), ...Array(4).fill(cut)])[0], /4 of the last 10 .*budget/);
+  assert.match(warnings(Array(12).fill(miss))[0], /none of the last 12/);
+  assert.deepEqual(warnings([...Array(50).fill(cut), ...Array(40).fill(ok)]), []);       // only the last 40 count
 });
 
 test('proposals: status counts pending per project and flags near and full', async () => {
@@ -316,6 +326,8 @@ test('hybrid search terms: short names kept, stopwords dropped, weighted by IDF'
   assert.ok(w[0].w > w[2].w);
   assert.deepEqual(weightedTerms('Zed Box', cfg, null).map(x => x.w), [1, 1]);   // no term frequencies yet
   assert.deepEqual(weightedTerms('Pérez Kai', cfg, null).map(x => x.q), ['perez', 'kai']);   // folded as the FTS index folds
+  // The recall hook asks for rarer terms (recall.hybridRarePct, 1%): box (1.2%) drops out.
+  assert.deepEqual(weightedTerms('¿Qué quedó pendiente con Zed Box y Kai?', cfg, tf, { rarePct: cfg.recall.hybridRarePct }).map(x => x.t), ['zed', 'kai']);
 });
 
 test('entities: multi-word and dotted names match the same words in a row', () => {

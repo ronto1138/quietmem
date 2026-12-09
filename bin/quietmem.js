@@ -77,10 +77,11 @@ async function recallHook(adapterName) {
 
   // Hard budget: whatever happens, at budget ms we exit without injecting. If the embedding had not
   // arrived, the model is probably unloaded; closing our request would cancel the load, so a detached
-  // `quietmem warm` finishes loading it and the next prompt arrives warm.
+  // `quietmem warm` finishes loading it and the next prompt arrives warm. If the embedding arrived but the
+  // query did not, the index was probably cold: `warm` also loads it into Postgres' memory.
   setTimeout(() => {
     if (writing) return;
-    if (!embedded) {
+    if (!embedded || ph.query == null) {
       try { spawn(process.execPath, [SELF, 'warm', ...(CONFIG_FILE ? ['--config', CONFIG_FILE] : [])], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
     }
     bail('budget', { budget_ms: budget, embedded, ph });
@@ -111,12 +112,12 @@ async function recallHook(adapterName) {
   } catch (e) { bail('prep_fail', { err: e.code || e.name, ph }); }
 
   let rows;
-  try { rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current }); mark('query'); db.end().catch(() => {}); }
+  try { rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current, prompt, tf }); mark('query'); db.end().catch(() => {}); }
   catch (e) { bail('db_fail', { err: e.code || e.name, ph }); }
 
   const picked = R.pick(rows, cfg, q);
-  const stats = { top: rows[0] ? Number(rows[0].s.toFixed(3)) : null, q_terms: q.qTerms.size, rare: q.rare.length,
-    named: q.named.length, intent: q.intent, lex: q.lexTerms.length, ph };
+  const stats = { top: rows.length ? Number(Math.max(...rows.map(r => r.s)).toFixed(3)) : null, q_terms: q.qTerms.size,
+    rare: q.rare.length, named: q.named.length, intent: q.intent, lex: q.lexTerms.length, hybrid: cfg.recall.hybrid !== false, ph };
   if (!picked.length) bail('no_match', stats);
   const { text, count } = R.render(picked, cfg);
   if (!count) bail('no_match', stats);
@@ -197,7 +198,7 @@ const commands = {
     console.error(`terms=${[...q.qTerms].join(',')} named=${q.named.join(',')} intent=${q.intent} lex=${q.lexTerms.join(',')}`);
     const { makeEmbedder } = await import('../src/embedder.js');
     const vec = await makeEmbedder(cfg).query(prompt.slice(0, 2000));
-    const rows = await withDb(async db => { await db.query(R.searchSettings(cfg)); return R.candidates(db, cfg, vec, { lexTerms: q.lexTerms, ...(opt('project') ? { current: opt('project') } : {}) }); });
+    const rows = await withDb(async db => { await db.query(R.searchSettings(cfg)); return R.candidates(db, cfg, vec, { lexTerms: q.lexTerms, prompt, tf, ...(opt('project') ? { current: opt('project') } : {}) }); });
     const picked = R.pick(rows, cfg, q, flag('debug') ? m => console.error(m) : null);
     console.log(R.render(picked, cfg).text || 'no recall: no_match');
   },
@@ -258,7 +259,8 @@ const commands = {
 
   async warm() {
     const { makeEmbedder } = await import('../src/embedder.js');
-    await makeEmbedder(cfg).warm().catch(() => {});
+    const { prewarm } = await import('../src/db.js');
+    await Promise.all([makeEmbedder(cfg).warm().catch(() => {}), withDb(prewarm, { timeoutMs: 10000 }).catch(() => null)]);
   },
 
   async distill() {
@@ -293,6 +295,11 @@ const commands = {
     tf ? ok(`term frequencies: ${tf.chunks} chunks (built ${tf.built.slice(0, 10)})`) : bad('no term frequencies yet: run `quietmem tf` after indexing');
     const ents = R.loadEntities(cfg, tf);
     ents.size ? ok(`${ents.size} entities (configured and project labels)`) : console.log('  warn  no entities configured: recall gate is looser (see docs/configuration.md)');
+    const logFile = join(cfg.dataDir, 'recall.log.jsonl');
+    if (existsSync(logFile)) {
+      const { summarize } = await import('../src/stats.js');
+      for (const w of summarize(readFileSync(logFile, 'utf8'), { days: 7 }).warnings) console.log(`  warn  recall: ${w}`);
+    }
     const { status: pstatus } = await import('../src/proposals.js');
     for (const r of pstatus(cfg.distill.outDir, cfg.distill.maxPending).filter(r => r.level !== 'ok'))
       console.log(`  warn  ${r.project}: ${r.pending}/${cfg.distill.maxPending} pending proposals${r.level === 'full' ? ', distill skips it until they are reviewed' : ', near the cap'}`);
@@ -352,6 +359,7 @@ const commands = {
       console.log(`latency:    p50 ${s.ms.p50} ms · p90 ${s.ms.p90} ms · max ${s.ms.max} ms · over budget ${s.overBudget}`);
       console.log('phases p50: ' + Object.entries(s.phases).map(([k, v]) => `${k} ${v}`).join(' · ') + '  (ms since start)');
     }
+    for (const w of s.warnings) console.log(`warn: ${w}`);
   },
 
   async forget() {

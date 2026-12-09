@@ -31,5 +31,22 @@ export function summarize(text, { days = 7, now = Date.now() } = {}) {
     ms: { p50: quantile(ms, 0.5), p90: quantile(ms, 0.9), max: ms.length ? Math.max(...ms) : null },
     overBudget: recs.filter(r => r.reason === 'budget').length,
     phases,
+    warnings: warnings(searched),
   };
+}
+
+/**
+ * Signs that recall stopped working without anyone noticing, over the last 40 searches: most of them cut by
+ * the budget (the model or the index went cold), or none injecting anything. Needs at least 10 searches.
+ */
+export function warnings(searched, { last = 40, maxBudgetShare = 0.3 } = {}) {
+  const recent = searched.slice(-last);
+  if (recent.length < 10) return [];
+  const out = [];
+  const cut = recent.filter(r => r.reason === 'budget').length;
+  if (cut / recent.length > maxBudgetShare)
+    out.push(`${cut} of the last ${recent.length} searches ran out of budget: run \`quietmem doctor\` (cold index or embedder? see docs/performance.md)`);
+  if (!recent.some(r => r.injected > 0))
+    out.push(`none of the last ${recent.length} searches injected anything: check thresholds with \`quietmem recall "..." --debug\``);
+  return out;
 }

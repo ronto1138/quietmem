@@ -8,8 +8,9 @@
 //   1b. Gate: the prompt must name a known entity (config.recall.entities) or ask to remember
 //       ("what did we decide", "last time"...). Similarity alone cannot tell "how did the backfill go?"
 //       from "check the file and fix it" — we measured it.
-//   Candidates: top-N by vector + up to 10 by exact match on the prompt's very rare terms
-//   (a brand-new name embeds poorly and may not be among the nearest vectors).
+//   Candidates: top-N by hybrid search (vector + the prompt's rare terms, fused by rank), because a
+//   brand-new name embeds poorly and may not be among the nearest vectors. With recall.hybrid = false:
+//   top-N by vector + up to 10 by exact match on very rare terms (before 0.5.0).
 //   2. A fragment passes through one of three paths:
 //      a) similarity >= minSimilarity, >= minSharedTerms shared terms, at least one of them rare;
 //      b) >= 2 shared very rare terms (proper names that the embedding scores low);
@@ -192,8 +193,18 @@ export function lexicalTerms(text, isVeryRare, qTerms = terms(text)) {
  */
 export const vectorOrder = project => project ? '(embedding <=> $1::vector) + 0' : 'embedding <=> $1::vector';
 
-/** Vector + lexical candidates. `vec` is the query embedding. */
-export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], project, current } = {}) {
+/**
+ * Candidates for the gates in pick(). `vec` is the query embedding. With `recall.hybrid` (default) they come
+ * from hybrid search on the prompt, in fused order: on a real corpus that took recall from 6 to 7 of 23
+ * questions answered (9 with entities configured), with no more noise and the same latency. Otherwise the
+ * nearest vectors plus an exact-match lane for very rare terms, by similarity.
+ */
+export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], project, current, prompt, tf } = {}) {
+  if (cfg.recall.hybrid !== false && prompt != null) {
+    const { rows } = await hybrid(db, cfg, vec, prompt, tf,
+      { sessionId, project, current, limit: Number(cfg.recall.candidates) | 0, rarePct: cfg.recall.hybridRarePct });
+    return rows;
+  }
   const lit = '[' + vec.join(',') + ']';
   const params = [lit];
   const where = scopeWhere(cfg, { sessionId, project, current }, params);
@@ -231,20 +242,20 @@ export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], proje
  * Query terms for hybrid search, each weighted by IDF. A term is kept only if it is rare by the same rule
  * prepare() uses; without `quietmem tf` every term counts as rare and weighs 1.
  */
-export function weightedTerms(query, cfg, tf) {
+export function weightedTerms(query, cfg, tf, { rarePct = cfg.recall.rarePct } = {}) {
   const r = cfg.recall, N = tf?.chunks || 0, df = tf?.df || {};
   return lexTerms(query)
-    .filter(x => (df[x.key] || 0) < Math.max(r.minDf ?? 30, N * r.rarePct))
+    .filter(x => (df[x.key] || 0) < Math.max(r.minDf ?? 30, N * rarePct))
     .map(x => ({ t: x.key, q: x.dense ? x.raw : ftsForm(x.raw), dense: x.dense, w: N ? Math.log(N / ((df[x.key] || 0) + 1)) : 1 }))
     .sort((a, b) => b.w - a.w)
     .slice(0, 8);
 }
 
-export const RRF_K = 60;
+export const RRF_K = 60, LEX_POOL = 300;
 
 /**
- * Explicit search (`quietmem search`, MCP search_memory): no precision gates, but hybrid. Two ranked lists are
- * fused by position (Reciprocal Rank Fusion, k = 60):
+ * Hybrid search: explicit search (`quietmem search`, MCP search_memory) and, with `recall.hybrid`, the recall
+ * hook's candidates. Two ranked lists are fused by position (Reciprocal Rank Fusion, k = 60):
  *   - vector: the k nearest chunks;
  *   - lexical: chunks containing the query's rare terms, scored by the sum of their IDF weights (ts_rank
  *     ignores IDF, so a common word would weigh as much as a rare name). Ties go to the nearer vector: a
@@ -252,11 +263,11 @@ export const RRF_K = 60;
  * Measured on a real corpus: sections that a rare proper name should find moved from rank 250 and 21 to 3.
  * Rows carry rv / rl, their rank in each list (null when absent from it).
  */
-export async function hybrid(db, cfg, vec, query, tf, { project, current, limit = 8 } = {}) {
+export async function hybrid(db, cfg, vec, query, tf, { project, current, sessionId, limit = 8, rarePct } = {}) {
   const params = ['[' + vec.join(',') + ']'];
-  const where = `${scopeWhere(cfg, { project, current }, params)} AND embedding IS NOT NULL`;
+  const where = `${scopeWhere(cfg, { sessionId, project, current }, params)} AND embedding IS NOT NULL`;
   const k = Math.max(Number(limit) | 0, 50);
-  let terms = weightedTerms(query, cfg, tf);
+  let terms = weightedTerms(query, cfg, tf, rarePct != null ? { rarePct } : {});
   // Words of scripts without spaces are only findable through chunks.dense (a database from before 0.4.0
   // lacks it until `quietmem init`).
   if (terms.some(x => x.dense) && !(await hasDense(db))) terms = terms.filter(x => !x.dense);
@@ -266,22 +277,19 @@ export async function hybrid(db, cfg, vec, query, tf, { project, current, limit 
   if (!terms.length) fused = `f AS (SELECT id, 1.0 / (${RRF_K} + rv) s, rv, NULL::bigint rl FROM (${vecSql}) v)`;
   else {
     const p = v => { params.push(v); return `$${params.length}`; };
-    const fts = terms.filter(x => !x.dense), dense = terms.filter(x => x.dense);
-    // One tsquery per term, all as parameters; the filter ORs them so each index (GIN on FTS, GIN on dense)
-    // is used.
-    const hit = new Map(terms.map(x => [x, x.dense ? `coalesce(dense, '{}') @> ARRAY[${p(x.q)}]::text[]`
-                                                     : `tv @@ to_tsquery('simple', ${p(x.q)})`]));
-    const any = [
-      fts.length && `${FTS} @@ to_tsquery('simple', ${p(fts.map(x => x.q).join(' | '))})`,
-      dense.length && `dense && ${p(dense.map(x => x.q))}::text[]`,
-    ].filter(Boolean).join(' OR ');
-    // tsvector computed once per row (MATERIALIZED); recomputing it per term cost seconds.
-    const score = terms.map(x => `(${hit.get(x)})::int * ${x.w.toFixed(3)}`).join(' + ');
-    fused = `m AS MATERIALIZED (SELECT id, embedding, ${FTS} tv${dense.length ? ', dense' : ''} FROM chunks
-        WHERE ${where} AND (${any})),
+    // Text score: one index scan per term (GIN on FTS, GIN on dense), summed. A bitmap from those indexes is
+    // exact, so Postgres never reads or recomputes the text of a row to score it. Testing each term against
+    // every matching row instead read each row's text (and, before 0.5.0, its embedding): with 8 terms near
+    // 1% of a 60k corpus that was 450–680 ms cold, against 26–92 ms this way, in the same order.
+    const scan = x => `SELECT id, ${x.w.toFixed(3)} w FROM chunks WHERE ${where} AND ` +
+      (x.dense ? `dense @> ARRAY[${p(x.q)}]::text[]` : `${FTS} @@ to_tsquery('simple', ${p(x.q)})`);
+    // Only the LEX_POOL best by text get their vector distance, the tie-breaker. A tie cut at that line is
+    // arbitrary, as it would be without the cut among equals.
+    fused = `m AS MATERIALIZED (SELECT id, sum(w) r FROM (${terms.map(scan).join(' UNION ALL ')}) u
+        GROUP BY id ORDER BY r DESC LIMIT ${LEX_POOL}),
       v AS (${vecSql}),
       l AS (SELECT id, row_number() OVER (ORDER BY r DESC, dist) rl FROM (
-        SELECT id, ${score} r, embedding <=> $1::vector dist FROM m ORDER BY r DESC, dist LIMIT ${k}) b),
+        SELECT m.id, m.r, c.embedding <=> $1::vector dist FROM m JOIN chunks c USING (id) ORDER BY m.r DESC, dist LIMIT ${k}) b),
       f AS (SELECT id, coalesce(1.0 / (${RRF_K} + rv), 0) + coalesce(1.0 / (${RRF_K} + rl), 0) s, rv, rl
             FROM v FULL JOIN l USING (id))`;
   }

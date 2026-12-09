@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Recall uses hybrid search.** The hook's candidates now come from the same hybrid search as `quietmem search`
+  (vector + the prompt's rare words, fused by rank) instead of the nearest vectors plus an exact-match lane. Only
+  words in fewer than 1% of chunks count there (`recall.hybridRarePct`), to stay within the budget. The gates
+  that decide what is injected do not change. On a real corpus (23 questions with a known answer): 6 → 7 right
+  answers, 9 once the names asked about were configured as entities; still 0 of 14 everyday prompts injected
+  anything; same latency. `recall.hybrid: false` restores the previous candidates.
+- **Hybrid search is faster when cold.** The text score was computed by testing each word against every chunk
+  that held any of them, which read each chunk's text (and its embedding, for the tie-break). It is now one
+  index scan per word, summed, and only the best 300 by text get a vector distance. With 8 words near 1% of a
+  60k corpus: 450–680 ms cold before, 26–92 ms now, same order. No schema change.
+- **`quietmem warm` also prewarms the database** (vector, text and dense indexes and the table) when `pg_prewarm`
+  is installed (the bundled docker-compose has it). A recall that runs out of budget after its embedding arrived
+  starts it, as it already did when the embedding was late.
+- **`stats` and `doctor` warn when recall stops working**: more than 30% of the last 40 searches out of budget,
+  or none of them injecting anything.
+
 ## 0.4.0 — 2026-12-08
 
 **Upgrading:** run `quietmem init`, then `quietmem tf`. Indexing and recall keep working before that, but
