@@ -21,6 +21,20 @@ export async function connect(cfg, { timeoutMs = 5000, statementTimeoutMs } = {}
 export const hasDense = async db => (await db.query(
   `SELECT 1 FROM information_schema.columns WHERE table_name = 'chunks' AND column_name = 'dense'`)).rows.length > 0;
 
+/**
+ * Load what recall reads into Postgres' memory (`pg_prewarm`; the bundled docker-compose enables it). Cold,
+ * the vector index alone cost ~90 ms a query on a 60k corpus and pushed recall over its budget. Pages already
+ * in memory are not read again, so it is cheap to repeat. Each relation on its own: without the extension, or
+ * without rights on a relation, the others still load. Returns the blocks loaded.
+ */
+export async function prewarm(db) {
+  let blocks = 0;
+  for (const rel of ['chunks_embedding_idx', 'chunks_fts_idx', 'chunks_dense_idx', 'chunks_pkey', 'chunks']) {
+    try { blocks += Number((await db.query('SELECT pg_prewarm($1::regclass) n', [rel])).rows[0].n); } catch {}
+  }
+  return blocks;
+}
+
 // Per-connection search settings for the configured vector index.
 export const searchSettings = cfg => cfg.database.index === 'ivfflat'
   ? `SET ivfflat.probes = ${Number(cfg.database.probes) | 0}`

@@ -26,8 +26,13 @@ In order, for every prompt (`src/recall.js`):
    explicitly ask to remember ("what did we decide", "last time", "remind me", and Spanish equivalents).
    This is the filter that does most of the work. With no entities configured, any rare term opens the
    gate instead, which is noticeably looser.
-3. **Candidates** come from two queries merged: the top `candidates` by vector distance, and up to 10 by
-   exact text match on the prompt's *very rare* terms (the fix for new names).
+3. **Candidates:** the top `candidates` (30) of hybrid search on the prompt (see "Explicit search is hybrid"
+   below), with terms under `hybridRarePct` (1%) of chunks; at 3%, common-ish words made the query too slow
+   for the budget. A new name embeds poorly and may not be among the nearest vectors; the text half finds it.
+   On a real corpus (23 questions with a known answer), hybrid candidates took recall from 6 to 7 right
+   answers, and to 9 once the names asked about were entities, with no more noise: 0 of 14 everyday prompts
+   injected anything, as before. With `hybrid: false`: the top `candidates` by vector plus up to 10 by exact
+   match on *very rare* terms.
 4. **A fragment passes** by one of three paths:
    - a) similarity ≥ `minSimilarity` (0.72), ≥ `minSharedTerms` (2) shared terms, at least one *rare*;
    - b) ≥ 2 shared *very rare* terms, whatever the similarity above `lowSimilarity` (0.5);
@@ -67,7 +72,9 @@ that client. Two ranked lists are fused by position (Reciprocal Rank Fusion, k =
 - **lexical:** the chunks that contain the query's rare words (3 letters and up in any alphabet, 2 in Hangul;
   pairs and segmented words of Chinese, Japanese or Thai through `chunks.dense`; stopwords out; rare by the
   same `rarePct` rule as above). Each word counts with its IDF, `ln(N / (df + 1))`; Postgres' `ts_rank` has
-  no IDF and would weigh a common word like a name. Ties go to the nearer vector.
+  no IDF and would weigh a common word like a name. Ties go to the nearer vector. The score is one index scan
+  per word, summed, so Postgres never reads a chunk's text to score it; only the 300 best by text get a vector
+  distance for the tie-break.
 
 A chunk high on either list surfaces; one high on both comes first. A query with no rare words is plain vector
 search. `quietmem search` prints the words it used and each hit's rank in both lists (`vector 3 · text 1`),
