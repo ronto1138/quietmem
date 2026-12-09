@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-09
 
+No schema change: upgrade and keep going. To get recall's previous candidates back, set `recall.hybrid: false`.
+
+- **Security:** `cross-spawn` 7.1.2 in the lockfile (Dependabot alerts on 7.0.6, command injection on Windows;
+  transitive through the MCP SDK, whose server side quietmem uses does not spawn processes).
 - **Recall uses hybrid search.** The hook's candidates now come from the same hybrid search as `quietmem search`
   (vector + the prompt's rare words, fused by rank) instead of the nearest vectors plus an exact-match lane. Only
   words in fewer than 1% of chunks count there (`recall.hybridRarePct`), to stay within the budget. The gates
