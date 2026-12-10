@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`quietmem warm` also prewarms the table's TOAST**, where embeddings and long contents live. A hybrid search
+  reads the embedding of each text candidate; with only the indexes warm, each new question read 135–350 pages
+  from disk and took 0.5–1.7 s on a 60k corpus. Now 22–165 ms, if it fits in memory (next point).
+- **`doctor` checks that the whole table fits in `shared_buffers`**, not just the vector index, and warns when
+  it does not. The sizing advice in docs/performance.md and docker-compose.yml changed accordingly: ~11 KB per
+  chunk in all, so the bundled 512MB covers ~40k chunks.
+
 ## 0.5.0 — 2026-12-09
 
 No schema change: upgrade and keep going. To get recall's previous candidates back, set `recall.hybrid: false`.
