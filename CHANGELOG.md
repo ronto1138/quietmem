@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 2026-12-10
+
+No schema change: upgrade and run `quietmem doctor` to check that the whole table fits in `shared_buffers`.
 
 - **`quietmem warm` also prewarms the table's TOAST**, where embeddings and long contents live. A hybrid search
   reads the embedding of each text candidate; with only the indexes warm, each new question read 135–350 pages
