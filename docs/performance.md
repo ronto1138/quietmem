@@ -11,7 +11,7 @@ index): total 210–500 ms, median ~320 ms. Embedding and connection run in para
 the VM boundary is the largest phase (110–330 ms), the vector query itself 10–70 ms. Please share your
 numbers (`quietmem doctor`) in an issue, especially on macOS and native Linux.
 
-## Keep the vector index in memory
+## Keep the whole table in memory, not just the index
 
 This is the one that bit us. The vector query is fast only if the index pages are in memory. If the index
 does not fit in Postgres `shared_buffers`, each query after a pause reads it from disk: we measured
@@ -21,12 +21,17 @@ pressure).
 
 - The bundled `docker-compose.yml` sets `shared_buffers=512MB` and enables `pg_prewarm` with autoprewarm,
   which reloads the cached pages after a restart.
-- `quietmem doctor` prints the index size, `shared_buffers`, and how many blocks a cold query read from disk.
-- Rough sizing with 768-dim embeddings: we measured ~4 KB of IVFFlat index per chunk (204 MB for 52k
-  chunks); HNSW is larger because it also stores graph links. Check the real size with `quietmem doctor` and
-  keep `shared_buffers` comfortably above it.
+- `quietmem doctor` prints the total size of `chunks` (table, indexes and TOAST) against `shared_buffers`,
+  warns when it does not fit, and shows how many blocks a cold query read from disk.
+- **Size `shared_buffers` for the whole table, not the vector index.** Embeddings (3 KB at 768 dims) and long
+  contents are stored in the table's TOAST, and a hybrid search reads the embedding of each text candidate and
+  the content of what it returns. With the index warm but the TOAST cold, each new question read 135–350 pages
+  from disk and took 0.5–1.7 s (60k chunks: 670 MB in all, 308 MB of it TOAST, `shared_buffers` 512 MB);
+  every read also pushed warm index pages out. With `shared_buffers` at 1 GB and everything prewarmed:
+  22–165 ms, and the whole hook 316–416 ms. Rough sizing with 768-dim embeddings: ~11 KB per chunk in all
+  (HNSW index ~4 KB of it). Leave headroom: the corpus grows.
 - To warm it by hand: `quietmem warm` (since 0.5.0 it also prewarms the vector and text indexes and the
-  table, when `pg_prewarm` is installed), or `SELECT pg_prewarm('chunks_embedding_idx');`. When a recall runs
+  table and its TOAST, when `pg_prewarm` is installed), or `SELECT pg_prewarm('chunks_embedding_idx');`. When a recall runs
   out of budget after its embedding arrived (a cold index), the hook starts a detached `quietmem warm`. On a
   machine that reclaims memory hard, scheduling `quietmem warm` every few minutes keeps recall fast.
 - `quietmem stats` and `quietmem doctor` warn when more than 30% of the last 40 searches ran out of budget,

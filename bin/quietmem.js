@@ -332,8 +332,12 @@ const commands = {
         ok(`vector query run ${run}: ${Math.round(performance.now() - a)} ms client, ${Math.round(p['Execution Time'])} ms server, ` +
           `${p.Plan['Shared Read Blocks'] ?? 0} blocks read from disk`);
       }
-      const { rows: [sz] } = await db.query(`SELECT pg_size_pretty(pg_relation_size('chunks_embedding_idx')) idx, current_setting('shared_buffers') sb`);
-      console.log(`  info  vector index ${sz.idx}, shared_buffers ${sz.sb}: if the index does not fit, cold queries read from disk (docs/performance.md)`);
+      const { rows: [sz] } = await db.query(`SELECT pg_size_pretty(pg_relation_size('chunks_embedding_idx')) idx,
+        pg_total_relation_size('chunks') total, pg_size_pretty(pg_total_relation_size('chunks')) total_p,
+        current_setting('shared_buffers') sb, (SELECT setting::bigint * 8192 FROM pg_settings WHERE name = 'shared_buffers') sb_bytes`);
+      const line = `chunks with its indexes and TOAST ${sz.total_p} (vector index ${sz.idx}), shared_buffers ${sz.sb}`;
+      if (Number(sz.total) > Number(sz.sb_bytes)) console.log(`  warn  ${line}: it does not fit, so new questions read from disk and recall runs out of budget; raise shared_buffers (docs/performance.md)`);
+      else ok(line);
     } catch (e) { bad(`query: ${errMsg(e)}`); }
     finally { await db.end().catch(() => {}); }
     console.log(`recall budget: ${cfg.recall.budgetMs} ms · scope: ${cfg.recall.scope}` +

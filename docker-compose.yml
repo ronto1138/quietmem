@@ -1,9 +1,9 @@
 # Postgres + pgvector for quietmem, bound to localhost only.
 #   docker compose up -d && quietmem init
 #
-# shared_buffers: the vector index must fit in it, or the first query after a pause reads from disk and
-# blows the recall budget (measured: 10-70 ms warm vs 280-2,300 ms cold). Check the index size with
-# `quietmem doctor` and raise this if it does not fit. See docs/performance.md.
+# shared_buffers: the whole chunks table (indexes and TOAST included, ~11 KB per chunk) must fit in it, or
+# new questions read from disk and blow the recall budget (measured: 22-165 ms warm vs 0.5-1.7 s cold).
+# 512MB covers ~40k chunks. `quietmem doctor` warns when it does not fit. See docs/performance.md.
 #
 # Set QUIETMEM_DB_PASSWORD in your environment (or a .env file next to this one, which git ignores).
 

@@ -26,11 +26,19 @@ export const hasDense = async db => (await db.query(
  * the vector index alone cost ~90 ms a query on a 60k corpus and pushed recall over its budget. Pages already
  * in memory are not read again, so it is cheap to repeat. Each relation on its own: without the extension, or
  * without rights on a relation, the others still load. Returns the blocks loaded.
+ * The table's TOAST too: embeddings (3 KB at 768 dims) and long contents live there, and a hybrid search reads
+ * the embedding of every text candidate. Left out, a new question read 135–350 TOAST pages from disk and took
+ * 0.5–1.7 s on a 60k corpus; with it, 22–165 ms.
  */
 export async function prewarm(db) {
   let blocks = 0;
+  const toast = `(SELECT reltoastrelid FROM pg_class WHERE oid = 'chunks'::regclass)`;
   for (const rel of ['chunks_embedding_idx', 'chunks_fts_idx', 'chunks_dense_idx', 'chunks_pkey', 'chunks']) {
     try { blocks += Number((await db.query('SELECT pg_prewarm($1::regclass) n', [rel])).rows[0].n); } catch {}
+  }
+  for (const sql of [`SELECT pg_prewarm(${toast}::regclass) n`,
+    `SELECT pg_prewarm(indexrelid::regclass) n FROM pg_index WHERE indrelid = ${toast}`]) {
+    try { for (const r of (await db.query(sql)).rows) blocks += Number(r.n); } catch {}
   }
   return blocks;
 }
