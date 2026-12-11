@@ -66,7 +66,10 @@ is case- and accent-insensitive; a hyphenated entity also matches its parts, and
 your corpus ("app", "src"). `intentPatterns` replaces the
 built-in "do you remember" regexes (English and Spanish) with your own list. `hybrid` (default `true`) takes the
 `candidates` from hybrid search, like `quietmem search`, using only terms in fewer than `hybridRarePct` (1%) of
-chunks; set it to `false` for the nearest vectors plus an exact-match lane (before 0.5.0).
+chunks; set it to `false` for the nearest vectors plus an exact-match lane (before 0.5.0). The hybrid query gets
+the budget minus `fallbackReserveMs` (110 ms); if it has not returned by then, Postgres cancels it and the
+vector-only query runs instead, so a slow database gives weaker recall rather than none. The log marks those
+with `fallback: "vector"`. Set `fallbackReserveMs` to `0` to always wait for the hybrid query.
 
 **`index`**: chunk sizes, `batch` (embeddings per request), `skipSubagents`, `exclude` (see Privacy), and `sources`:
 

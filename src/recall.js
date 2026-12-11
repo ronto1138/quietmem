@@ -199,10 +199,11 @@ export const vectorOrder = project => project ? '(embedding <=> $1::vector) + 0'
  * questions answered (9 with entities configured), with no more noise and the same latency. Otherwise the
  * nearest vectors plus an exact-match lane for very rare terms, by similarity.
  */
-export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], project, current, prompt, tf } = {}) {
+export async function candidates(db, cfg, vec, { sessionId, lexTerms = [], project, current, prompt, tf, hybridTimeoutMs, info } = {}) {
   if (cfg.recall.hybrid !== false && prompt != null) {
-    const { rows } = await hybrid(db, cfg, vec, prompt, tf,
-      { sessionId, project, current, limit: Number(cfg.recall.candidates) | 0, rarePct: cfg.recall.hybridRarePct });
+    const { rows, fallback } = await hybrid(db, cfg, vec, prompt, tf,
+      { sessionId, project, current, limit: Number(cfg.recall.candidates) | 0, rarePct: cfg.recall.hybridRarePct, hybridTimeoutMs });
+    if (info && fallback) info.fallback = fallback;
     return rows;
   }
   const lit = '[' + vec.join(',') + ']';
@@ -251,7 +252,7 @@ export function weightedTerms(query, cfg, tf, { rarePct = cfg.recall.rarePct } =
     .slice(0, 8);
 }
 
-export const RRF_K = 60, LEX_POOL = 300;
+export const RRF_K = 60, LEX_POOL = 300, MIN_HYBRID_MS = 40;
 
 /**
  * Hybrid search: explicit search (`quietmem search`, MCP search_memory) and, with `recall.hybrid`, the recall
@@ -263,7 +264,12 @@ export const RRF_K = 60, LEX_POOL = 300;
  * Measured on a real corpus: sections that a rare proper name should find moved from rank 250 and 21 to 3.
  * Rows carry rv / rl, their rank in each list (null when absent from it).
  */
-export async function hybrid(db, cfg, vec, query, tf, { project, current, sessionId, limit = 8, rarePct } = {}) {
+/**
+ * Hybrid search. With `hybridTimeoutMs`, the hybrid query gets that long (Postgres cancels it after); if it does
+ * not make it, the vector-only query runs instead and the result says `fallback: 'vector'`. Recall uses it to
+ * return something rather than nothing when the database is slow (memory in swap, a cold cache).
+ */
+export async function hybrid(db, cfg, vec, query, tf, { project, current, sessionId, limit = 8, rarePct, hybridTimeoutMs } = {}) {
   const params = ['[' + vec.join(',') + ']'];
   const where = `${scopeWhere(cfg, { sessionId, project, current }, params)} AND embedding IS NOT NULL`;
   const k = Math.max(Number(limit) | 0, 50);
@@ -271,10 +277,15 @@ export async function hybrid(db, cfg, vec, query, tf, { project, current, sessio
   // Words of scripts without spaces are only findable through chunks.dense (a database from before 0.4.0
   // lacks it until `quietmem init`).
   if (terms.some(x => x.dense) && !(await hasDense(db))) terms = terms.filter(x => !x.dense);
-  const vecSql = `SELECT id, row_number() OVER (ORDER BY dist) rv FROM (
-      SELECT id, embedding <=> $1::vector dist FROM chunks WHERE ${where} ORDER BY ${vectorOrder(project)} LIMIT ${k}) a`;
+  // Read as little as possible: embeddings (3 KB at 768 dims) and contents live in TOAST, and with memory tight
+  // each one read is a page that may not be in RAM. The vector part takes the index order without recomputing
+  // the distance; the text part computes it only for rows that make the cut (ties at the cut included);
+  // similarity and content only for the final `limit` rows. ~450 TOAST values a query became ~120, same result.
+  const vecSql = `SELECT id, row_number() OVER () rv FROM (
+      SELECT id FROM chunks WHERE ${where} ORDER BY ${vectorOrder(project)} LIMIT ${k}) a`;
+  const vecOnly = `f AS (SELECT id, 1.0 / (${RRF_K} + rv) s, rv, NULL::bigint rl FROM (${vecSql}) v)`;
   let fused;
-  if (!terms.length) fused = `f AS (SELECT id, 1.0 / (${RRF_K} + rv) s, rv, NULL::bigint rl FROM (${vecSql}) v)`;
+  if (!terms.length) fused = vecOnly;
   else {
     const p = v => { params.push(v); return `$${params.length}`; };
     // Text score: one index scan per term (GIN on FTS, GIN on dense), summed. A bitmap from those indexes is
@@ -283,21 +294,38 @@ export async function hybrid(db, cfg, vec, query, tf, { project, current, sessio
     // 1% of a 60k corpus that was 450–680 ms cold, against 26–92 ms this way, in the same order.
     const scan = x => `SELECT id, ${x.w.toFixed(3)} w FROM chunks WHERE ${where} AND ` +
       (x.dense ? `dense @> ARRAY[${p(x.q)}]::text[]` : `${FTS} @@ to_tsquery('simple', ${p(x.q)})`);
-    // Only the LEX_POOL best by text get their vector distance, the tie-breaker. A tie cut at that line is
-    // arbitrary, as it would be without the cut among equals.
+    // The LEX_POOL best by text; among them, only those scoring at least the k-th best get their vector
+    // distance, the tie-breaker. Equal scores at the cut all get in, so the order is the same as computing it
+    // for the whole pool.
     fused = `m AS MATERIALIZED (SELECT id, sum(w) r FROM (${terms.map(scan).join(' UNION ALL ')}) u
         GROUP BY id ORDER BY r DESC LIMIT ${LEX_POOL}),
+      cut AS (SELECT min(r) r FROM (SELECT r FROM m ORDER BY r DESC LIMIT ${k}) x),
       v AS (${vecSql}),
-      l AS (SELECT id, row_number() OVER (ORDER BY r DESC, dist) rl FROM (
-        SELECT m.id, m.r, c.embedding <=> $1::vector dist FROM m JOIN chunks c USING (id) ORDER BY m.r DESC, dist LIMIT ${k}) b),
+      l AS (SELECT id, row_number() OVER (ORDER BY r DESC, dist, id DESC) rl FROM (
+        SELECT m.id, m.r, c.embedding <=> $1::vector dist FROM m JOIN chunks c USING (id)
+         WHERE m.r >= (SELECT r FROM cut) ORDER BY m.r DESC, dist, m.id DESC LIMIT ${k}) b),
       f AS (SELECT id, coalesce(1.0 / (${RRF_K} + rv), 0) + coalesce(1.0 / (${RRF_K} + rl), 0) s, rv, rl
             FROM v FULL JOIN l USING (id))`;
   }
-  const { rows } = await db.query(
-    `WITH ${fused}
-     SELECT c.id, c.project, to_char(c.ts,'YYYY-MM-DD') d, 1 - (c.embedding <=> $1::vector) AS s, f.rv, f.rl, c.content
-       FROM f JOIN chunks c USING (id) ORDER BY f.s DESC, f.id DESC LIMIT ${Number(limit) | 0}`, params);
-  return { terms: terms.map(x => x.t), rows: rows.map(r => ({ ...r, s: Number(r.s) })) };
+  const sql = f => `WITH ${f},
+       top AS (SELECT id, s, rv, rl FROM f ORDER BY s DESC, id DESC LIMIT ${Number(limit) | 0})
+     SELECT c.id, c.project, to_char(c.ts,'YYYY-MM-DD') d, 1 - (c.embedding <=> $1::vector) AS s, t.rv, t.rl, c.content
+       FROM top t JOIN chunks c USING (id) ORDER BY t.s DESC, t.id DESC`;
+  let rows, fallback = null;
+  const timed = terms.length && hybridTimeoutMs != null;
+  try {
+    if (timed && hybridTimeoutMs < MIN_HYBRID_MS) throw Object.assign(new Error('no time left'), { code: 'no_time' });
+    if (timed) await db.query(`SET statement_timeout = ${Math.round(hybridTimeoutMs)}`);
+    ({ rows } = await db.query(sql(fused), params));
+  } catch (e) {
+    if (!timed || !['57014', 'no_time'].includes(e.code)) throw e;
+    fallback = 'vector';
+    await db.query('RESET statement_timeout').catch(() => {});
+    // The vector-only query uses $1 and the scope parameters, which come before the term parameters.
+    const used = Math.max(1, ...[...vecOnly.matchAll(/\$(\d+)/g)].map(m => Number(m[1])));
+    ({ rows } = await db.query(sql(vecOnly), params.slice(0, used)));
+  }
+  return { terms: terms.map(x => x.t), rows: rows.map(r => ({ ...r, s: Number(r.s) })), fallback };
 }
 
 /** Apply the similarity/term filters to candidate rows. */
