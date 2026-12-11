@@ -4,7 +4,7 @@ import { terms, norm, tokens, lexTerms } from '../src/terms.js';
 import { redact, looksLikeSecret } from '../src/redact.js';
 import { chunkMessages, splitLong, degenerate } from '../src/chunker.js';
 import { DEFAULTS, merge, maskUrl } from '../src/config.js';
-import { prepare, pick, render, weightedTerms, namedEntities, lexicalTerms, rarity, DEFAULT_INTENT } from '../src/recall.js';
+import { prepare, pick, render, weightedTerms, namedEntities, lexicalTerms, rarity, DEFAULT_INTENT, hybrid } from '../src/recall.js';
 import { projectOf } from '../src/projects.js';
 import claudeCode from '../src/adapters/claude-code.js';
 import jsonl from '../src/adapters/jsonl.js';
@@ -410,4 +410,29 @@ test('stopwords: function words of more languages, written with accents, never c
   assert.ok(!terms('сейчас пожалуйста спасибо').size);
   assert.ok(!terms('그리고 그래서 감사합니다').size);
   assert.deepEqual([...terms('la prima del seguro y la factura')], ['prima', 'seguro', 'factura']);   // Spanish content words stay
+});
+
+test('hybrid: a hybrid query past its time falls back to vector-only, with the scope parameters only', async () => {
+  const seen = [];
+  const db = { query: async (sql, params) => {
+    seen.push({ sql, params });
+    if (/^SET statement_timeout/.test(sql)) return { rows: [] };
+    if (/UNION ALL|dense @>/.test(sql)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    return { rows: [{ id: 1, project: 'p', d: '2026-12-11', s: '0.8', rv: 1, rl: null, content: 'x' }] };
+  } };
+  const vec = [0.1, 0.2];
+  const out = await hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5, hybridTimeoutMs: 200, current: 'p' });
+  assert.equal(out.fallback, 'vector');
+  assert.equal(out.rows.length, 1);
+  const last = seen.at(-1);
+  assert.ok(!/UNION ALL/.test(last.sql) && /row_number\(\) OVER \(\) rv/.test(last.sql));
+  const maxRef = Math.max(...[...last.sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])));
+  assert.equal(last.params.length, maxRef);
+  // Without a timeout, a cancellation is an error, not a fallback.
+  await assert.rejects(hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5 }));
+  // No time left: straight to vector-only.
+  seen.length = 0;
+  const quick = await hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5, hybridTimeoutMs: 10 });
+  assert.equal(quick.fallback, 'vector');
+  assert.ok(!seen.some(q => /UNION ALL/.test(q.sql)));
 });

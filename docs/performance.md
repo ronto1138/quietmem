@@ -37,6 +37,26 @@ pressure).
 - `quietmem stats` and `quietmem doctor` warn when more than 30% of the last 40 searches ran out of budget,
   or none of them injected anything.
 
+## Swap: "cached" is not always in RAM
+
+A full swap breaks recall in a way that looks like a cold cache but is not. With the machine short of memory,
+the kernel swaps out part of Postgres' shared memory; a page "hit" in `shared_buffers` is then a page fault.
+We measured 0.6–1.7 s per query with **zero** blocks read from disk, and 24–63 ms once the pages were back in
+RAM. In our case the swap was filled by long-forgotten processes (an MCP server spawned by every editor session,
+~800 MB each).
+
+- `quietmem doctor` tells the two apart: slow with blocks read from disk is a cold cache (`quietmem warm`,
+  more `shared_buffers`); slow with nothing read is memory in swap. On Linux it also prints swap use and warns
+  from 80%.
+- On Linux, `vm.swappiness = 10` (default 60) makes the kernel drop file cache before swapping out process
+  memory: `echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/90-quietmem.conf && sudo sysctl --system`.
+- For a hard guarantee, huge pages for Postgres (`huge_pages = on` plus `vm.nr_hugepages`) cannot be swapped
+  out, at the cost of reserving that memory.
+- Recall degrades instead of failing: if the hybrid query runs past the budget minus `recall.fallbackReserveMs`,
+  Postgres cancels it and the vector-only query runs (`fallback: "vector"` in the log).
+- Each hybrid query reads as few TOAST values (embeddings, contents) as it can: ~120 instead of ~450,
+  which is less memory touched per query.
+
 ## HNSW over IVFFlat, and `efSearch`
 
 On a 57,830-chunk corpus (768 dims) we measured 30 queries against an exact scan:

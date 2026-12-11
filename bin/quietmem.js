@@ -111,13 +111,19 @@ async function recallHook(adapterName) {
     ]);
   } catch (e) { bail('prep_fail', { err: e.code || e.name, ph }); }
 
-  let rows;
-  try { rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current, prompt, tf }); mark('query'); db.end().catch(() => {}); }
-  catch (e) { bail('db_fail', { err: e.code || e.name, ph }); }
+  // Degrade instead of dropping to nothing: the hybrid query gets what is left of the budget minus a reserve for
+  // the vector-only query and the output; past that Postgres cancels it and vector-only runs (15–40 ms warm).
+  let rows; const info = {};
+  const hybridTimeoutMs = budget - (Number(cfg.recall.fallbackReserveMs) || 0) - (performance.now() - T0);
+  try {
+    rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current, prompt, tf, info,
+      ...(cfg.recall.fallbackReserveMs ? { hybridTimeoutMs } : {}) });
+    mark('query'); db.end().catch(() => {});
+  } catch (e) { bail('db_fail', { err: e.code || e.name, ph }); }
 
   const picked = R.pick(rows, cfg, q);
   const stats = { top: rows.length ? Number(Math.max(...rows.map(r => r.s)).toFixed(3)) : null, q_terms: q.qTerms.size,
-    rare: q.rare.length, named: q.named.length, intent: q.intent, lex: q.lexTerms.length, hybrid: cfg.recall.hybrid !== false, ph };
+    rare: q.rare.length, named: q.named.length, intent: q.intent, lex: q.lexTerms.length, hybrid: cfg.recall.hybrid !== false, ...info, ph };
   if (!picked.length) bail('no_match', stats);
   const { text, count } = R.render(picked, cfg);
   if (!count) bail('no_match', stats);
@@ -325,13 +331,19 @@ const commands = {
       if (!vec) return;
       const lit = '[' + vec.join(',') + ']';
       const sql = 'SELECT id FROM chunks ORDER BY embedding <=> $1::vector LIMIT 30';
+      const runs = [];
       for (const run of [1, 2]) {
         const a = performance.now();
         const { rows } = await db.query('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql, [lit]);
         const p = rows[0]['QUERY PLAN'][0];
+        runs.push({ ms: p['Execution Time'], read: p.Plan['Shared Read Blocks'] ?? 0 });
         ok(`vector query run ${run}: ${Math.round(performance.now() - a)} ms client, ${Math.round(p['Execution Time'])} ms server, ` +
           `${p.Plan['Shared Read Blocks'] ?? 0} blocks read from disk`);
       }
+      // Two ways a query is slow, with different fixes: pages read from disk (cold cache: prewarm, a bigger
+      // shared_buffers) or no pages read and still slow (Postgres' memory is in swap: free memory on the machine).
+      if (runs[0].ms > 100 && runs[0].read > 0) console.log('  warn  first query read from disk: the cache was cold (quietmem warm; docs/performance.md)');
+      else if (runs.some(r => r.ms > 100 && r.read === 0)) console.log('  warn  slow with nothing read from disk: Postgres\' memory is probably in swap; free memory on the database machine (docs/performance.md)');
       const { rows: [sz] } = await db.query(`SELECT pg_size_pretty(pg_relation_size('chunks_embedding_idx')) idx,
         pg_total_relation_size('chunks') total, pg_size_pretty(pg_total_relation_size('chunks')) total_p,
         current_setting('shared_buffers') sb, (SELECT setting::bigint * 8192 FROM pg_settings WHERE name = 'shared_buffers') sb_bytes`);
@@ -340,6 +352,17 @@ const commands = {
       else ok(line);
     } catch (e) { bad(`query: ${errMsg(e)}`); }
     finally { await db.end().catch(() => {}); }
+    // Swap of this machine (Linux only): when it fills up, the kernel swaps out Postgres' shared memory and recall
+    // runs out of budget with everything "cached". Only meaningful if the database runs here.
+    try {
+      const mi = readFileSync('/proc/meminfo', 'utf8');
+      const kb = k => Number((mi.match(new RegExp('^' + k + ':\\s+(\\d+)', 'm')) || [])[1]);
+      const total = kb('SwapTotal'), used = total - kb('SwapFree');
+      if (total > 0) {
+        const pct = Math.round(100 * used / total), line = `swap ${pct}% used (${Math.round(used / 1024)} of ${Math.round(total / 1024)} MB), ${Math.round(kb('MemAvailable') / 1024)} MB available`;
+        pct >= 80 ? console.log(`  warn  ${line}: if Postgres runs here, its memory may be swapped out (docs/performance.md)`) : ok(line);
+      }
+    } catch {}
     console.log(`recall budget: ${cfg.recall.budgetMs} ms · scope: ${cfg.recall.scope}` +
       (cfg.recall.private.length ? ` · private: ${cfg.recall.private.join(', ')}` : '') +
       (cfg.index.exclude.length ? ` · never indexed: ${cfg.index.exclude.join(', ')}` : ''));

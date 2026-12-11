@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+No schema change.
+
+- **Recall degrades instead of failing.** The hook's hybrid query gets the budget minus `recall.fallbackReserveMs`
+  (110 ms); past that, Postgres cancels it and the vector-only query runs, so a slow database (memory in swap, a
+  cold cache) gives weaker recall rather than none. Logged as `fallback: "vector"`. `0` turns it off.
+- **Hybrid search reads less.** The vector part takes the index order without recomputing distances, the text part
+  computes the tie-break distance only for rows that make the cut, and similarity and content are fetched for the
+  final rows only: ~450 TOAST values per query became ~120. Same results (164 queries compared; the only
+  differences were exact duplicate chunks, now ordered by id). On a 60k corpus, ~4× faster on a loaded machine.
+- **`doctor` tells a cold cache from memory in swap** (slow with blocks read from disk, or slow with none), and
+  on Linux prints swap use, warning from 80%. docs/performance.md has a new section on swap.
+
 ## 0.5.1 — 2026-12-10
 
 No schema change: upgrade and run `quietmem doctor` to check that the whole table fits in `shared_buffers`.
