@@ -15,6 +15,11 @@ No schema change.
 - **`install claude-code --write` keeps every backup.** Each run writes `settings.json.bak-quietmem-<timestamp>`;
   before, the second run replaced the original backup with an already-merged copy. An invalid `settings.json` is
   refused with a clear message and left untouched, and the merged file is written atomically.
+- **Logs take a lock and rotate.** Concurrent hooks could interleave lines: appends are atomic for pipes, not
+  for regular files, and Windows and network drives promise less. Every write now takes a lock (a
+  `<file>.lock` directory; a lock older than 5 s is cleared), and a line that cannot get it in ~200 ms is dropped
+  rather than written unlocked. Past `log.maxBytes` (5 MB) a log becomes `<name>.log.jsonl.1`, one previous file
+  kept; `stats` and `doctor` read both. `0` never rotates.
 
 ## 0.5.2 — 2026-12-11
 

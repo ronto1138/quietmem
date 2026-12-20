@@ -43,6 +43,10 @@ appended later get indexed, so add the label to `index.exclude` if you want noth
 **`dataDir`** (`~/.quietmem`): logs (`recall.log.jsonl`, `index.log.jsonl`, `distill.log.jsonl`) and
 `term-frequencies.json`. Logs hold counts and timings, never prompt or fragment text.
 
+**`log`**: `maxBytes` (5 MB). Past it a log becomes `<name>.log.jsonl.1` (one previous file is kept; `stats`
+and `doctor` read both). `0` never rotates. Writes take a lock (a `<file>.lock` directory), so concurrent hooks
+never interleave lines; a line that cannot get the lock in ~200 ms is dropped.
+
 **`database`**: `url`; `index` is `hnsw` (default) or `ivfflat`; `efSearch` / `probes` tune them.
 Changing `index` or `embedder.dimensions` after `quietmem init` needs a new database (or a manual migration).
 

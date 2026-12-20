@@ -316,7 +316,8 @@ const commands = {
     const logFile = join(cfg.dataDir, 'recall.log.jsonl');
     if (existsSync(logFile)) {
       const { summarize } = await import('../src/stats.js');
-      for (const w of summarize(readFileSync(logFile, 'utf8'), { days: 7 }).warnings) console.log(`  warn  recall: ${w}`);
+      const { readLog } = await import('../src/log.js');
+      for (const w of summarize(readLog(logFile), { days: 7 }).warnings) console.log(`  warn  recall: ${w}`);
     }
     const { status: pstatus } = await import('../src/proposals.js');
     for (const r of pstatus(cfg.distill.outDir, cfg.distill.maxPending).filter(r => r.level !== 'ok'))
@@ -389,7 +390,8 @@ const commands = {
     const { summarize } = await import('../src/stats.js');
     const file = join(cfg.dataDir, 'recall.log.jsonl');
     if (!existsSync(file)) { console.log(`no recall log yet (${file}): it fills as the hooks run`); return; }
-    const s = summarize(readFileSync(file, 'utf8'), { days: Number(opt('days', 7)) });
+    const { readLog } = await import('../src/log.js');
+    const s = summarize(readLog(file), { days: Number(opt('days', 7)) });
     if (flag('json')) { console.log(JSON.stringify(s, null, 2)); return; }
     console.log(`last ${s.days} days: ${s.total} prompts, ${s.searched} searched, ${s.injected} injected ` +
       `(${s.injectedPct}% of prompts, ${s.injectedOfSearchedPct}% of searches)`);

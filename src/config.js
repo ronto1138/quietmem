@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 
 export const DEFAULTS = {
   dataDir: '~/.quietmem',
+  log: { maxBytes: 5242880 }, // logs rotate past this size (one previous file kept); 0 = never
   database: {
     url: 'postgresql://quietmem:quietmem@localhost:5433/quietmem',
     index: 'hnsw',          // 'hnsw' (default) or 'ivfflat'
