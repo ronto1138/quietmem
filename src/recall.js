@@ -105,7 +105,8 @@ export function scopeWhere(cfg, { sessionId, project, current } = {}, params) {
 export function loadTermFrequencies(cfg) {
   const p = join(cfg.dataDir, 'term-frequencies.json');
   if (!existsSync(p)) return null;
-  return JSON.parse(readFileSync(p, 'utf8'));
+  // A missing or unreadable file only makes the rare-term gate less sharp; it must never break the hook.
+  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
 }
 
 /** Gates that run before any I/O. Returns { stop: reason } or the prepared query. */

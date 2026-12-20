@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // quietmem — local, precision-first memory for AI coding agents. Run `quietmem help`.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -21,10 +21,17 @@ const cmd = argv[0];
 const flag = n => argv.includes(`--${n}`);
 const opt = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : d; };
 const WITH_VALUE = new Set(['--config', '--adapter', '--session', '--limit', '--project', '--date', '--hook', '--min', '--days', '--before']);
+// Hook mode must never surface an error to the agent: on any failure it exits 0 and prints nothing.
+const HOOK = (cmd === 'recall' || cmd === 'index') && flag('hook');
 const positional = () => argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !WITH_VALUE.has(all[i - 1]));
 
 const { loadConfig, maskUrl } = await import('../src/config.js');
-const cfg = loadConfig({ file: CONFIG_FILE });
+let cfg;
+try { cfg = loadConfig({ file: CONFIG_FILE }); }
+catch (e) {
+  if (HOOK) process.exit(0);
+  console.error(`quietmem: cannot read the config${CONFIG_FILE ? ` (${CONFIG_FILE})` : ''}: ${e.message}`); process.exit(1);
+}
 const readStdin = () => { try { return JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { return null; } };
 
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
@@ -85,54 +92,59 @@ async function recallHook(adapterName) {
       try { spawn(process.execPath, [SELF, 'warm', ...(CONFIG_FILE ? ['--config', CONFIG_FILE] : [])], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {}
     }
     bail('budget', { budget_ms: budget, embedded, ph });
-  }, budget).unref();
+  }, Math.max(0, budget - (performance.now() - T0))).unref();
 
-  const ev = readStdin();
-  if (!ev) bail('bad_stdin');
-  mark('stdin');
-  const adapter = getAdapter(adapterName);
-  const { prompt, sessionId, cwd } = adapter.promptEvent(ev);
-  const R = await import('../src/recall.js');
-  const { projectOf } = await import('../src/projects.js');
-  const current = cwd ? projectOf(cwd, cfg) : null;
-  const tf = R.loadTermFrequencies(cfg);
-  const q = R.prepare(prompt, cfg, { entities: R.loadEntities(cfg, tf), tf });
-  if (q.stop) bail(q.stop);
+  try { await recallHookBody(); }
+  catch (e) { bail('hook_error', { err: e?.code || e?.name || 'Error', ph }); }
 
-  const { makeEmbedder } = await import('../src/embedder.js');
-  const { connect } = await import('../src/db.js');
-  const emb = makeEmbedder(cfg);
-  let vec, db;
-  try {
-    [vec, db] = await Promise.all([
-      emb.query(prompt.slice(0, 2000), budget).then(v => { embedded = true; mark('embed'); return v; }),
-      connect(cfg, { timeoutMs: budget, statementTimeoutMs: budget })
-        .then(async c => { await c.query(R.searchSettings(cfg)); mark('connect'); return c; }),
-    ]);
-  } catch (e) { bail('prep_fail', { err: e.code || e.name, ph }); }
+  async function recallHookBody() {
+    const ev = readStdin();
+    if (!ev) bail('bad_stdin');
+    mark('stdin');
+    const adapter = getAdapter(adapterName);
+    const { prompt, sessionId, cwd } = adapter.promptEvent(ev);
+    const R = await import('../src/recall.js');
+    const { projectOf } = await import('../src/projects.js');
+    const current = cwd ? projectOf(cwd, cfg) : null;
+    const tf = R.loadTermFrequencies(cfg);
+    const q = R.prepare(prompt, cfg, { entities: R.loadEntities(cfg, tf), tf });
+    if (q.stop) bail(q.stop);
 
-  // Degrade instead of dropping to nothing: the hybrid query gets what is left of the budget minus a reserve for
-  // the vector-only query and the output; past that Postgres cancels it and vector-only runs (15–40 ms warm).
-  let rows; const info = {};
-  const hybridTimeoutMs = budget - (Number(cfg.recall.fallbackReserveMs) || 0) - (performance.now() - T0);
-  try {
-    rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current, prompt, tf, info,
-      ...(cfg.recall.fallbackReserveMs ? { hybridTimeoutMs } : {}) });
-    mark('query'); db.end().catch(() => {});
-  } catch (e) { bail('db_fail', { err: e.code || e.name, ph }); }
+    const { makeEmbedder } = await import('../src/embedder.js');
+    const { connect } = await import('../src/db.js');
+    const emb = makeEmbedder(cfg);
+    let vec, db;
+    try {
+      [vec, db] = await Promise.all([
+        emb.query(prompt.slice(0, 2000), budget).then(v => { embedded = true; mark('embed'); return v; }),
+        connect(cfg, { timeoutMs: budget, statementTimeoutMs: budget })
+          .then(async c => { await c.query(R.searchSettings(cfg)); mark('connect'); return c; }),
+      ]);
+    } catch (e) { bail('prep_fail', { err: e.code || e.name, ph }); }
 
-  const picked = R.pick(rows, cfg, q);
-  const stats = { top: rows.length ? Number(Math.max(...rows.map(r => r.s)).toFixed(3)) : null, q_terms: q.qTerms.size,
-    rare: q.rare.length, named: q.named.length, intent: q.intent, lex: q.lexTerms.length, hybrid: cfg.recall.hybrid !== false, ...info, ph };
-  if (!picked.length) bail('no_match', stats);
-  const { text, count } = R.render(picked, cfg);
-  if (!count) bail('no_match', stats);
-  writing = true;
-  log({ injected: count, chars: text.length, sims: picked.slice(0, count).map(p => Number(p.s.toFixed(3))), ...stats });
-  // Exit only after stdout drained: on Windows pipe writes are async and an early exit can truncate.
-  setTimeout(() => process.exit(0), 1500).unref();
-  await new Promise(r => process.stdout.write(text, r));
-  process.exit(0);
+    // Degrade instead of dropping to nothing: the hybrid query gets what is left of the budget minus a reserve for
+    // the vector-only query and the output; past that Postgres cancels it and vector-only runs (15–40 ms warm).
+    let rows; const info = {};
+    const hybridTimeoutMs = budget - (Number(cfg.recall.fallbackReserveMs) || 0) - (performance.now() - T0);
+    try {
+      rows = await R.candidates(db, cfg, vec, { sessionId, lexTerms: q.lexTerms, current, prompt, tf, info,
+        ...(cfg.recall.fallbackReserveMs ? { hybridTimeoutMs } : {}) });
+      mark('query'); db.end().catch(() => {});
+    } catch (e) { bail('db_fail', { err: e.code || e.name, ph }); }
+
+    const picked = R.pick(rows, cfg, q);
+    const stats = { top: rows.length ? Number(Math.max(...rows.map(r => r.s)).toFixed(3)) : null, q_terms: q.qTerms.size,
+      rare: q.rare.length, named: q.named.length, intent: q.intent, lex: q.lexTerms.length, hybrid: cfg.recall.hybrid !== false, ...info, ph };
+    if (!picked.length) bail('no_match', stats);
+    const { text, count } = R.render(picked, cfg);
+    if (!count) bail('no_match', stats);
+    writing = true;
+    log({ injected: count, chars: text.length, sims: picked.slice(0, count).map(p => Number(p.s.toFixed(3))), ...stats });
+    // Exit only after stdout drained: on Windows pipe writes are async and an early exit can truncate.
+    setTimeout(() => process.exit(0), 1500).unref();
+    await new Promise(r => process.stdout.write(text, r));
+    process.exit(0);
+  }
 }
 
 // ---------------------------------------------------------------- commands
@@ -257,7 +269,7 @@ const commands = {
     });
     const kept = Object.fromEntries([...df].filter(([, n]) => n >= MIN_KEEP).sort((a, b) => b[1] - a[1]));
     mkdirSync(cfg.dataDir, { recursive: true });
-    writeFileSync(join(cfg.dataDir, 'term-frequencies.json'), JSON.stringify({ built: new Date().toISOString(), chunks, min_keep: MIN_KEEP, projects, df: kept }));
+    writeAtomic(join(cfg.dataDir, 'term-frequencies.json'), JSON.stringify({ built: new Date().toISOString(), chunks, min_keep: MIN_KEEP, projects, df: kept }));
     if (filled) console.log(`dense words added to ${filled} chunks indexed before 0.4.0`);
     if (!dense) console.log('run `quietmem init` to add the index for Chinese, Japanese, Thai... (then `quietmem tf` again)');
     console.log(`chunks=${chunks} projects=${Object.keys(projects).length} vocabulary=${df.size} kept(df>=${MIN_KEEP})=${Object.keys(kept).length}`);
@@ -507,8 +519,17 @@ async function installClaudeCode({ write = false, remove = false } = {}) {
     if (!write && !remove) { console.log(JSON.stringify({ hooks }, null, 2)); console.error('\nAdd this to ~/.claude/settings.json, or rerun with --write to merge it.'); return; }
     const { homedir } = await import('node:os');
     const p = join(homedir(), '.claude', 'settings.json');
-    const s = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
-    if (existsSync(p)) writeFileSync(p + '.bak-quietmem', readFileSync(p));
+    let s = {}, bak = null;
+    if (existsSync(p)) {
+      const before = readFileSync(p, 'utf8');
+      try { s = JSON.parse(before); }
+      catch (e) { throw new Error(`${p} is not valid JSON (${e.message}); fix it or merge the hooks by hand (run without --write to print them)`); }
+      // One backup per run, never overwritten: a second run must not replace the original with an already-merged copy.
+      const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+      bak = `${p}.bak-quietmem-${stamp}`;
+      for (let i = 1; existsSync(bak); i++) bak = `${p}.bak-quietmem-${stamp}-${i}`;
+      writeFileSync(bak, before, { flag: 'wx' });
+    }
     s.hooks = s.hooks || {};
     for (const [ev, entries] of Object.entries(hooks)) {
       const cur = (s.hooks[ev] || []).filter(e => !JSON.stringify(e).includes(' recall --hook claude-code') && !JSON.stringify(e).includes(' index --hook claude-code'));
@@ -516,9 +537,16 @@ async function installClaudeCode({ write = false, remove = false } = {}) {
       if (!s.hooks[ev].length) delete s.hooks[ev];
     }
     mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify(s, null, 2) + '\n');
-    console.log(`hooks ${remove ? 'removed from' : 'written to'} ${p} (backup: settings.json.bak-quietmem)`);
+    writeAtomic(p, JSON.stringify(s, null, 2) + '\n');
+    console.log(`hooks ${remove ? 'removed from' : 'written to'} ${p}${bak ? ` (backup: ${bak})` : ''}`);
 }
+// Write to a temp file and rename over the target: readers see the old file or the new one, never half.
+function writeAtomic(path, data) {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
+}
+
 // Node reports a refused connection to both ::1 and 127.0.0.1 as an AggregateError with an empty message.
 const errMsg = e => e?.message || e?.errors?.map(x => x.message).filter(Boolean).join('; ') || e?.code || String(e);
 
@@ -535,4 +563,4 @@ function hint(e) {
 const run = commands[cmd] || (cmd ? null : commands.help);
 if (!run) { console.error(`unknown command "${cmd}"\n\n${HELP}`); process.exit(2); }
 try { await run(); }
-catch (e) { const h = hint(e); console.error(`quietmem ${cmd}: ${errMsg(e)}${h ? `\n  ${h}` : ''}`); process.exit(1); }
+catch (e) { if (HOOK) process.exit(0); const h = hint(e); console.error(`quietmem ${cmd}: ${errMsg(e)}${h ? `\n  ${h}` : ''}`); process.exit(1); }

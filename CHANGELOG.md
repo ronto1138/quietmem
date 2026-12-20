@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+No schema change.
+
+- **Hooks never show an error.** `recall --hook` and `index --hook` now exit 0 and print nothing on any failure:
+  an invalid config file, a bad regex in `projects.rules`, an unknown adapter, or a half-written
+  `term-frequencies.json`. Before, these printed a stack trace and exited 1 on every prompt. Recall logs the
+  failure as `reason: "hook_error"`. Outside hook mode, an invalid config is a one-line error.
+- **The recall budget counts from process start.** The timer used to start after the imports and the config load,
+  so a hook could run tens of ms past `recall.budgetMs`.
+- **`tf` writes atomically** (temp file, then rename): a hook reading the file during `quietmem tf` sees the old
+  file or the new one, never half.
+- **`install claude-code --write` keeps every backup.** Each run writes `settings.json.bak-quietmem-<timestamp>`;
+  before, the second run replaced the original backup with an already-merged copy. An invalid `settings.json` is
+  refused with a clear message and left untouched, and the merged file is written atomically.
+
 ## 0.5.2 — 2026-12-11
 
 No schema change.
