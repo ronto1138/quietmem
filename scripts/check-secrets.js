@@ -23,7 +23,7 @@ const ALLOWED = [
 ];
 // Files that contain example secrets on purpose (tests of the redactor itself).
 // .gitleaksignore holds commit:file:rule fingerprints (40-hex commit ids), not secrets.
-const SELF_TESTS = new Set(['test/unit.test.js', 'src/redact.js', 'scripts/check-secrets.js', '.gitleaksignore']);
+const SELF_TESTS = new Set(['scripts/check-secrets.js', '.gitleaksignore']);
 // Personal or machine-specific markers that should never ship. Extend locally via QUIETMEM_PRIVATE_MARKERS="a,b".
 const PRIVATE = (process.env.QUIETMEM_PRIVATE_MARKERS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
@@ -43,6 +43,7 @@ for (const f of files) {
     re.lastIndex = 0;
     for (const hit of text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))) {
       const around = text.slice(Math.max(0, hit.index - 40), hit.index + hit[0].length + 40);
+      if (hit[0].endsWith('[REDACTED]')) continue;   // an already-masked value (docs and tests show redactor output)
       if (ALLOWED.some(a => a.test(around))) continue;
       const line = text.slice(0, hit.index).split('\n').length;
       problems.push(`${f}:${line}: looks like a secret (pattern ${re.source.slice(0, 30)}...)`);   // never print the match

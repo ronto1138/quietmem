@@ -458,3 +458,42 @@ test('safeLabel: labels become safe file-name parts; the stored label is untouch
   writeFileSync(join(dir, '2026-11-21-big-a_b.md'), '**Decision:** pending\n\n**Decision:** pending');
   assert.equal(pendingFor(dir, 'a:b'), 1);
 });
+
+test('redact: more key formats, built at run time so no scanner mistakes them for real ones', () => {
+  const rep = (n, c) => c.repeat(n);
+  const fakes = {
+    bearer: 'Bearer ' + rep(32, 'm'),
+    npm: fake('np', 'm_', rep(36, 'F')),
+    ghs: fake('gh', 's_', rep(36, 'E')),
+    slack: fake('https://hooks.', 'slack.com/services/', 'T000/B000/', rep(24, 'N')),
+  };
+  for (const [name, s] of Object.entries(fakes)) {
+    const out = redact(`before ${s} after`);
+    assert.ok(!out.includes(s), name);
+    assert.ok(out.startsWith('before ') && out.endsWith(' after') && out.includes('[REDACTED]'), name);
+    assert.ok(looksLikeSecret(s), name);
+  }
+  for (const scheme of ['postgres', 'postgresql', 'mysql', 'mariadb', 'mongodb', 'mongodb+srv', 'redis', 'rediss', 'amqp', 'amqps']) {
+    const url = `${scheme}://app:${rep(4, 'w')}@127.0.0.1:5433/db`;
+    assert.equal(redact(url), `${scheme}://app:[REDACTED]@127.0.0.1:5433/db`, scheme);
+    assert.ok(looksLikeSecret(url), scheme);
+  }
+  assert.equal(redact('see mysql://db.example.com/x'), 'see mysql://db.example.com/x');   // no password, untouched
+});
+
+test('redact: private key blocks, even truncated', () => {
+  const head = fake('-----BEGIN ', 'OPENSSH PRIVATE KEY-----');
+  const body = 'q'.repeat(60);
+  assert.equal(redact(`x ${head}\n${body}\n-----END OPENSSH PRIVATE KEY----- y`), 'x [REDACTED] y');
+  assert.equal(redact(`log: ${head}\n${body}`), 'log: [REDACTED]');
+  assert.ok(looksLikeSecret(`${head}\n${body}`));
+});
+
+test('redact: generic long hex and base64 are masked but never reject a note', () => {
+  const sha = 'a1b2c3d4e5'.repeat(4);
+  assert.equal(redact(`commit ${sha}`), 'commit [REDACTED]');
+  assert.equal(looksLikeSecret(`commit ${sha}`), false);
+  assert.equal(looksLikeSecret('x'.repeat(10) + 'A1'.repeat(30)), false);
+  const t = 'Fixed in https://github.com/example/repo/pull/25 and src/redact.js:12, nothing secret.';
+  assert.equal(redact(t), t);
+});
