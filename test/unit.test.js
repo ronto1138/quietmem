@@ -497,3 +497,34 @@ test('redact: generic long hex and base64 are masked but never reject a note', (
   const t = 'Fixed in https://github.com/example/repo/pull/25 and src/redact.js:12, nothing secret.';
   assert.equal(redact(t), t);
 });
+
+test('cli args: --config anywhere, flags, options and positional text', async () => {
+  const { parseArgs } = await import('../src/cli/args.js');
+  let a = parseArgs(['search', 'two words', '--limit', '3', '--config', 'c.json', '--project', 'p']);
+  assert.equal(a.configFile, 'c.json');
+  assert.equal(a.cmd, 'search');
+  assert.deepEqual(a.positional(), ['two words']);
+  assert.equal(a.opt('limit'), '3');
+  assert.equal(a.opt('project'), 'p');
+  assert.equal(a.opt('days', '7'), '7');
+  a = parseArgs(['--config', 'c.json', 'recall', '--hook', 'claude-code']);
+  assert.equal(a.cmd, 'recall');
+  assert.ok(a.flag('hook'));
+  assert.equal(a.opt('hook'), 'claude-code');
+  assert.deepEqual(a.positional(), []);
+  a = parseArgs(['index', '--sweep', '--debug']);
+  assert.ok(a.flag('sweep') && a.flag('debug') && !a.flag('hook'));
+  assert.deepEqual(parseArgs([]).positional(), []);
+  assert.equal(parseArgs([]).cmd, undefined);
+});
+
+test('cli commands: every command in the table is a file that loads', async () => {
+  const { commands } = await import('../src/cli/commands.js');
+  const { helpText } = await import('../src/cli/help.js');
+  for (const name of Object.keys(commands)) {
+    if (name === 'warm') continue;   // internal: no help line
+    assert.ok(helpText('x').includes(`quietmem ${name}`), `help has no line for "${name}"`);
+  }
+  for (const f of ['setup', 'doctor', 'index-command', 'tf', 'import', 'search', 'recall-hook', 'mcp', 'stats', 'forget', 'distill'])
+    await import(`../src/cli/${f}.js`);
+});
