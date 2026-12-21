@@ -20,6 +20,29 @@ No schema change.
   `<file>.lock` directory; a lock older than 5 s is cleared), and a line that cannot get it in ~200 ms is dropped
   rather than written unlocked. Past `log.maxBytes` (5 MB) a log becomes `<name>.log.jsonl.1`, one previous file
   kept; `stats` and `doctor` read both. `0` never rotates.
+- **Project labels are safe in file names.** One `safeLabel()` (letters, digits, `.`, `_`, `-`; no leading dot; 80
+  characters) now names the files of notes, distilled proposals (`<day>-<project>.md`, `.raw.txt`) and the
+  pending-proposal count. A label like `../x` or `a:b` can no longer write outside `distill.outDir`. The label
+  stored in the database is unchanged. Proposal files of projects whose label needed no change keep their names.
+- **The redactor knows more formats.** Passwords in mysql, mariadb, mongodb(+srv), redis(s) and amqp(s) URLs,
+  `Bearer` tokens, `npm_` tokens, Slack webhook URLs and private-key blocks even when truncated. Patterns are
+  split into strong ones (they also make `save_memory` and the distiller refuse a text) and generic ones (long hex
+  and base64: masked on output, never a reason to refuse: a commit hash is long hex). `check-secrets` now scans
+  `src/redact.js` and `test/unit.test.js` too.
+- **Indexing no longer holds a transaction open while embedding.** A big block used to keep one open for minutes,
+  which blocks vacuum. Each batch is inserted on its own and the offset advances at the end of the block; after a
+  crash the next run skips what was already stored (a new session saves its baseline first, so a message split
+  across batches is not lost). The duplicate check runs in batches of 500.
+- **The CLI is split into `src/cli/`.** `bin/quietmem.js` is a 43-line dispatcher; commands load on demand.
+  Same commands, flags and output. `--version` no longer needs a readable config.
+- **`distill.shell: true` no longer triggers Node's DEP0190 warning.** The command is quoted into one line (it
+  keeps running `claude.cmd` on Windows). Through `cmd.exe`, an argument with a double quote or a newline is not
+  guaranteed to survive.
+- **Recall's hybrid time limit is `SET LOCAL` inside a transaction**, so it no longer outlives the query on the
+  connection. `hasDense` is asked once per connection, and the MCP server reloads `term-frequencies.json` when
+  `quietmem tf` rewrites it, without restarting the client.
+- **CI runs the unit and hook tests on Windows and macOS** as well as Linux, and the embedder (batch halving,
+  timeout, missing key) and `distill` now have tests.
 
 ## 0.5.2 — 2026-12-11
 
