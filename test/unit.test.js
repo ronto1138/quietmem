@@ -416,7 +416,7 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   const seen = [];
   const db = { query: async (sql, params) => {
     seen.push({ sql, params });
-    if (/^SET statement_timeout/.test(sql)) return { rows: [] };
+    if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return { rows: [] };
     if (/UNION ALL|dense @>/.test(sql)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     return { rows: [{ id: 1, project: 'p', d: '2026-12-11', s: '0.8', rv: 1, rl: null, content: 'x' }] };
   } };
@@ -424,6 +424,9 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   const out = await hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5, hybridTimeoutMs: 200, current: 'p' });
   assert.equal(out.fallback, 'vector');
   assert.equal(out.rows.length, 1);
+  // The timeout lives and dies with a transaction: SET LOCAL, rolled back on cancel; never a session-level SET.
+  assert.ok(seen.some(q => /^BEGIN; SET LOCAL statement_timeout = 200$/.test(q.sql)));
+  assert.ok(seen.some(q => q.sql === 'ROLLBACK') && !seen.some(q => /^(SET|RESET) statement_timeout/.test(q.sql)));
   const last = seen.at(-1);
   assert.ok(!/UNION ALL/.test(last.sql) && /row_number\(\) OVER \(\) rv/.test(last.sql));
   const maxRef = Math.max(...[...last.sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])));
@@ -527,4 +530,44 @@ test('cli commands: every command in the table is a file that loads', async () =
   }
   for (const f of ['setup', 'doctor', 'index-command', 'tf', 'import', 'search', 'recall-hook', 'mcp', 'stats', 'forget', 'distill'])
     await import(`../src/cli/${f}.js`);
+});
+
+test('hybrid: on success the timeout transaction is committed', async () => {
+  const seen = [];
+  const db = { query: async sql => { seen.push(sql); return /^(BEGIN|COMMIT)/.test(sql) ? { rows: [] } : { rows: [{ id: 1, project: 'p', d: '2026-12-11', s: '0.8', rv: 1, rl: 2, content: 'x' }] }; } };
+  const out = await hybrid(db, cfg, [0.1], 'zorvantil staging importer', tf, { hybridTimeoutMs: 500 });
+  assert.equal(out.fallback, null);
+  assert.equal(seen.at(-1), 'COMMIT');
+});
+
+test('hasDense: asked once per connection', async () => {
+  const { hasDense } = await import('../src/db.js');
+  let n = 0;
+  const db = { query: async () => { n++; return { rows: [] }; } };
+  assert.equal(await hasDense(db), false);
+  assert.equal(await hasDense(db), false);
+  assert.equal(n, 1);
+  const other = { query: async () => { n++; return { rows: [{}] }; } };
+  assert.equal(await hasDense(other), true);
+  assert.equal(n, 2);
+});
+
+test('termFrequencyCache: follows term-frequencies.json when it changes', async () => {
+  const { termFrequencyCache } = await import('../src/recall.js');
+  const { mkdtempSync, writeFileSync, utimesSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-tfc-'));
+  const c = merge(DEFAULTS, { dataDir: dir });
+  const fresh = termFrequencyCache(c);
+  assert.equal(fresh().tf, null);                       // no file yet
+  const file = join(dir, 'term-frequencies.json');
+  writeFileSync(file, JSON.stringify({ chunks: 10, projects: { zorvantilproj: 10 }, df: {} }));
+  const a = fresh();
+  assert.equal(a.tf.chunks, 10);
+  assert.ok(a.entities.has('zorvantilproj'));
+  assert.equal(fresh(), a, 'unchanged file: same object, not re-read');
+  writeFileSync(file, JSON.stringify({ chunks: 20, projects: {}, df: {} }));
+  utimesSync(file, new Date(), new Date(Date.now() + 5000));
+  assert.equal(fresh().tf.chunks, 20);
 });

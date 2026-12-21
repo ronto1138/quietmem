@@ -52,7 +52,7 @@ export const DEFAULTS = {
     entities: [],           // names that open the gate: projects, clients, tools, people
     projectsAsEntities: true, // project labels in the corpus also open the gate (unless the label is a common word)
     entitiesFile: null,     // optional file, one entity per line, '#' comments
-    intentPatterns: null,   // null = built-in English + Spanish "do you remember / what did we decide"
+    intentPatterns: null,   // null = built-in "do you remember / what did we decide" patterns in 10 languages (DEFAULT_INTENT in recall.js)
     // Where fragments may come from. 'all': any project. 'project': only the current session's project.
     scope: 'all',
     // Project labels whose fragments are only recalled inside that same project (client work under NDA,
