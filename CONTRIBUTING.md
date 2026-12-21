@@ -18,6 +18,9 @@ it that way.
 
 ## Code layout
 
+The full picture (layers, module map, contracts, where new code goes) is in [docs/architecture.md](docs/architecture.md).
+Read it before adding a feature.
+
 - `bin/quietmem.js`: thin dispatcher. Parses the command line, loads the config, runs one command. In hook mode
   (`recall --hook`, `index --hook`) every failure exits 0 and prints nothing.
 - `src/cli/`: one module per command or small group (`commands.js` is the table, `args.js` the parser,

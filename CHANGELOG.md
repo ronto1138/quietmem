@@ -4,6 +4,8 @@
 
 No schema change.
 
+- **Architecture guide.** [docs/architecture.md](docs/architecture.md) documents the layers, the module map, the
+  contracts every change keeps and where new code goes; `AGENTS.md` (and `CLAUDE.md`) point AI coding agents to it.
 - **Hooks never show an error.** `recall --hook` and `index --hook` now exit 0 and print nothing on any failure:
   an invalid config file, a bad regex in `projects.rules`, an unknown adapter, or a half-written
   `term-frequencies.json`. Before, these printed a stack trace and exited 1 on every prompt. Recall logs the

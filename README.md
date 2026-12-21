@@ -171,6 +171,7 @@ npm uninstall -g quietmem
 - [Claude Desktop](docs/claude-desktop.md) ([en español](docs/claude-desktop.es.md)): step-by-step setup for people who only use the Desktop app
 - [Configuration](docs/configuration.md): every option, privacy, entities, project labels, embedders
 - [Design](docs/design.md): the gates, why they exist, how to tune them on your corpus
+- [Architecture](docs/architecture.md): layers, module map, the contracts every change keeps, where new code goes
 - [Adapters](docs/adapters.md): add support for another harness (the best first contribution)
 - [Performance](docs/performance.md): the recall budget and keeping the index warm
 
