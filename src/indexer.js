@@ -14,6 +14,7 @@ import { expandHome } from './config.js';
 import { internalSources, notesDir } from './notes.js';
 
 const BLOCK = 64 * 1024 * 1024;
+const DUP_CHECK_BATCH = 500;
 
 export function readBlock(path, offset, max = BLOCK) {
   const fd = openSync(path, 'r');
@@ -77,7 +78,11 @@ export async function indexFile(db, cfg, embedder, adapter, rawPath, sessionId =
       const { rows: [m] } = await db.query('SELECT max(ts) mx FROM chunks WHERE session_id=$1', [sessionId]);
       skipBefore = m.mx;
     }
-    let total = 0, bytes = 0;
+    let total = 0, bytes = 0, saved = !!st;
+    const saveState = (off) => db.query(
+      `INSERT INTO index_state(session_id,path,project,byte_offset,baseline_ts,excluded,updated_at) VALUES ($1,$2,$3,$4,$5,false,now())
+       ON CONFLICT (session_id) DO UPDATE SET path=$2, project=$3, byte_offset=$4, baseline_ts=$5, excluded=false, updated_at=now()`,
+      [sessionId, path, project, off, skipBefore]);
     const isNote = path.startsWith(resolve(expandHome(notesDir(cfg))) + sep);
     const dense = await hasDense(db);   // false until `quietmem init` has run on a database from before 0.4.0
     for (let round = 0; round < 1000; round++) {
@@ -92,33 +97,37 @@ export async function indexFile(db, cfg, embedder, adapter, rawPath, sessionId =
       // No repeats within a session: a scheduled prompt (a /loop or cron watcher) sends the same message every
       // few minutes, and one real session reached 717 copies of one chunk, which crowded out recall. Skip what
       // the session already has and what repeats inside this block; neither is embedded.
+      // A new session saves its baseline before anything is inserted. Without it, a crash after some chunks were
+      // stored would make the next run take max(ts) of those partial rows as the baseline and skip the rest
+      // of a message that was split across batches.
+      if (!saved) { await saveState(offset); saved = true; }
       const all = chunkMessages(messages, cfg.index, skipBefore, { perMessage: isNote });
-      const { rows: have } = all.length ? await db.query(
-        'SELECT DISTINCT content FROM chunks WHERE session_id = $1 AND content = ANY($2::text[])',
-        [sessionId, all.map(c => c.content)]) : { rows: [] };
-      const seen = new Set(have.map(r => r.content));
+      const seen = new Set();
+      for (let i = 0; i < all.length; i += DUP_CHECK_BATCH) {   // batches: one array of a whole block can be huge
+        const { rows: have } = await db.query(
+          'SELECT DISTINCT content FROM chunks WHERE session_id = $1 AND content = ANY($2::text[])',
+          [sessionId, all.slice(i, i + DUP_CHECK_BATCH).map(c => c.content)]);
+        for (const r of have) seen.add(r.content);
+      }
       const chunks = all.filter(c => !seen.has(c.content) && seen.add(c.content));
-      await db.query('BEGIN');
-      try {
-        for (let i = 0; i < chunks.length; i += cfg.index.batch) {
-          const b = chunks.slice(i, i + cfg.index.batch);
-          const vecs = await embedder.documents(b.map(c => c.content));
-          const vals = [], params = [];
-          const w = dense ? 8 : 7;
-          b.forEach((c, j) => {
-            const k = j * w;
-            vals.push(`($${k + 1},$${k + 2},$${k + 3},$${k + 4},$${k + 5},$${k + 6},$${k + 7}::vector${dense ? `,$${k + 8}::text[]` : ''})`);
-            params.push(adapter.name, project, path, sessionId, c.ts, c.content, '[' + vecs[j].join(',') + ']');
-            if (dense) params.push(denseKeys(c.content));
-          });
-          await db.query(`INSERT INTO chunks(source,project,path,session_id,ts,content,embedding${dense ? ',dense' : ''}) VALUES ${vals.join(',')}`, params);
-        }
-        await db.query(
-          `INSERT INTO index_state(session_id,path,project,byte_offset,baseline_ts,excluded,updated_at) VALUES ($1,$2,$3,$4,$5,false,now())
-           ON CONFLICT (session_id) DO UPDATE SET path=$2, project=$3, byte_offset=$4, baseline_ts=$5, excluded=false, updated_at=now()`,
-          [sessionId, path, project, next, skipBefore]);
-        await db.query('COMMIT');
-      } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
+      // No transaction while embedding: a block can take minutes, and an open transaction holds a snapshot
+      // (blocks vacuum) for all of it. Each batch is one INSERT statement and index_state advances at the end
+      // of the block. A crash in between leaves some chunks stored with the offset not moved; the next run
+      // re-reads the block and the duplicate check above skips what was already inserted, so nothing doubles.
+      for (let i = 0; i < chunks.length; i += cfg.index.batch) {
+        const b = chunks.slice(i, i + cfg.index.batch);
+        const vecs = await embedder.documents(b.map(c => c.content));
+        const vals = [], params = [];
+        const w = dense ? 8 : 7;
+        b.forEach((c, j) => {
+          const k = j * w;
+          vals.push(`($${k + 1},$${k + 2},$${k + 3},$${k + 4},$${k + 5},$${k + 6},$${k + 7}::vector${dense ? `,$${k + 8}::text[]` : ''})`);
+          params.push(adapter.name, project, path, sessionId, c.ts, c.content, '[' + vecs[j].join(',') + ']');
+          if (dense) params.push(denseKeys(c.content));
+        });
+        await db.query(`INSERT INTO chunks(source,project,path,session_id,ts,content,embedding${dense ? ',dense' : ''}) VALUES ${vals.join(',')}`, params);
+      }
+      await saveState(next);
       total += chunks.length; bytes += next - offset; offset = next;
     }
     return { session: sessionId, project, chunks: total, bytes };

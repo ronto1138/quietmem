@@ -17,9 +17,25 @@ export async function connect(cfg, { timeoutMs = 5000, statementTimeoutMs } = {}
   return db;
 }
 
+// hasDense never changes within a connection except by `quietmem init` on another one, so ask once per
+// connection. A "yes" also holds for the process (the column is never dropped), which spares the MCP server,
+// which opens a connection per call, the query.
+const denseByConnection = new WeakMap(), denseDatabases = new Set();
+const dbKey = db => db.database ? `${db.host}:${db.port}/${db.database}` : null;
+
 /** Does chunks have the 0.4.0 `dense` column? (A database created before needs `quietmem init`.) */
-export const hasDense = async db => (await db.query(
-  `SELECT 1 FROM information_schema.columns WHERE table_name = 'chunks' AND column_name = 'dense'`)).rows.length > 0;
+export async function hasDense(db) {
+  const key = dbKey(db);
+  if (key && denseDatabases.has(key)) return true;
+  if (!denseByConnection.has(db)) {
+    denseByConnection.set(db, db.query(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'chunks' AND column_name = 'dense'`)
+      .then(r => r.rows.length > 0, e => { denseByConnection.delete(db); throw e; }));
+  }
+  const yes = await denseByConnection.get(db);
+  if (yes && key) denseDatabases.add(key);
+  return yes;
+}
 
 /**
  * Load what recall reads into Postgres' memory (`pg_prewarm`; the bundled docker-compose enables it). Cold,

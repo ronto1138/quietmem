@@ -32,8 +32,7 @@ export async function serve(cfg) {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const server = new McpServer({ name: 'quietmem', version }, { instructions: INSTRUCTIONS });
   const emb = makeEmbedder(cfg);
-  const tf = R.loadTermFrequencies(cfg);
-  const entities = R.loadEntities(cfg, tf);
+  const fresh = R.termFrequencyCache(cfg);   // reloads when `quietmem tf` rewrites the file
   // The project this server works for: QUIETMEM_PROJECT, else the folder the client started it in.
   // It decides which private projects are visible (recall.private) and the 'project' scope.
   const current = process.env.QUIETMEM_PROJECT || projectOf(process.cwd(), cfg, null);
@@ -50,6 +49,7 @@ export async function serve(cfg) {
     'Search past conversations with the user (all projects unless one is given). Use it when the user refers to earlier work, decisions or context you do not have.',
     { query: z.string().min(3), limit: z.number().int().min(1).max(20).optional(), project: z.string().optional() },
     async ({ query, limit = 8, project }) => {
+      const { tf } = fresh();
       const { rows } = await withVec(query, (db, vec) => R.hybrid(db, cfg, vec, query, tf, { project, current, limit }));
       if (!rows.length) return text('No matching fragments.');
       return text(rows.map(r => `— ${r.d} · ${r.project} · similarity ${r.s.toFixed(2)}${r.rl ? ' · matches text' : ''}\n${redact(r.content).slice(0, 900)}`).join('\n\n'));
@@ -59,6 +59,7 @@ export async function serve(cfg) {
     'High-precision recall for the current user message: returns past fragments only when they clearly match, otherwise nothing.',
     { message: z.string().min(1) },
     async ({ message }) => {
+      const { tf, entities } = fresh();
       const q = R.prepare(message, cfg, { entities, tf });
       if (q.stop) return text(`No recall (${q.stop}).`);
       const rows = await withVec(message, (db, vec) => R.candidates(db, cfg, vec, { lexTerms: q.lexTerms, current, prompt: message, tf }));

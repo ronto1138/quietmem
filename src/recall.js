@@ -21,7 +21,7 @@
 // Thresholds are defaults calibrated on one real corpus (Spanish/English, ~50k chunks). Tune them on
 // yours with `quietmem recall "..." --debug` (see docs/design.md, "Tuning on your corpus").
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { terms, tokens, norm, words, NOSPACE, lexTerms } from './terms.js';
 import { redact } from './redact.js';
@@ -105,7 +105,28 @@ export function scopeWhere(cfg, { sessionId, project, current } = {}, params) {
 export function loadTermFrequencies(cfg) {
   const p = join(cfg.dataDir, 'term-frequencies.json');
   if (!existsSync(p)) return null;
-  return JSON.parse(readFileSync(p, 'utf8'));
+  // A missing or unreadable file only makes the rare-term gate less sharp; it must never break the hook.
+  try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
+}
+
+/**
+ * Term frequencies and entities that follow term-frequencies.json: for a long-running process (the MCP server),
+ * so a `quietmem tf` run while it is up is picked up on the next call instead of at the next restart.
+ * Returns a function; call it before each use.
+ */
+export function termFrequencyCache(cfg) {
+  const p = join(cfg.dataDir, 'term-frequencies.json');
+  let stamp = Symbol('unread'), value = null;
+  return () => {
+    let m = null;
+    try { m = statSync(p).mtimeMs; } catch {}
+    if (m !== stamp) {
+      const tf = loadTermFrequencies(cfg);
+      value = { tf, entities: loadEntities(cfg, tf) };
+      stamp = m;
+    }
+    return value;
+  };
 }
 
 /** Gates that run before any I/O. Returns { stop: reason } or the prepared query. */
@@ -263,9 +284,8 @@ export const RRF_K = 60, LEX_POOL = 300, MIN_HYBRID_MS = 40;
  *     header repeated in many chunks ties them all.
  * Measured on a real corpus: sections that a rare proper name should find moved from rank 250 and 21 to 3.
  * Rows carry rv / rl, their rank in each list (null when absent from it).
- */
-/**
- * Hybrid search. With `hybridTimeoutMs`, the hybrid query gets that long (Postgres cancels it after); if it does
+ *
+ * With `hybridTimeoutMs`, the hybrid query gets that long (Postgres cancels it after); if it does
  * not make it, the vector-only query runs instead and the result says `fallback: 'vector'`. Recall uses it to
  * return something rather than nothing when the database is slow (memory in swap, a cold cache).
  */
@@ -315,12 +335,16 @@ export async function hybrid(db, cfg, vec, query, tf, { project, current, sessio
   const timed = terms.length && hybridTimeoutMs != null;
   try {
     if (timed && hybridTimeoutMs < MIN_HYBRID_MS) throw Object.assign(new Error('no time left'), { code: 'no_time' });
-    if (timed) await db.query(`SET statement_timeout = ${Math.round(hybridTimeoutMs)}`);
-    ({ rows } = await db.query(sql(fused), params));
+    if (timed) {
+      // SET LOCAL inside a transaction: the timeout ends with it, so the connection keeps whatever it had
+      // (the hook's whole-budget timeout) and nothing leaks into the next query.
+      await db.query(`BEGIN; SET LOCAL statement_timeout = ${Math.round(hybridTimeoutMs)}`);
+      try { ({ rows } = await db.query(sql(fused), params)); await db.query('COMMIT'); }
+      catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
+    } else ({ rows } = await db.query(sql(fused), params));
   } catch (e) {
     if (!timed || !['57014', 'no_time'].includes(e.code)) throw e;
     fallback = 'vector';
-    await db.query('RESET statement_timeout').catch(() => {});
     // The vector-only query uses $1 and the scope parameters, which come before the term parameters.
     const used = Math.max(1, ...[...vecOnly.matchAll(/\$(\d+)/g)].map(m => Number(m[1])));
     ({ rows } = await db.query(sql(vecOnly), params.slice(0, used)));

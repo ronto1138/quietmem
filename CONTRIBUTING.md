@@ -16,6 +16,18 @@ it that way.
 - **Secret patterns** you have seen leak (`src/redact.js`), each with a test.
 - **Performance numbers** from `quietmem doctor` on your machine.
 
+## Code layout
+
+The full picture (layers, module map, contracts, where new code goes) is in [docs/architecture.md](docs/architecture.md).
+Read it before adding a feature.
+
+- `bin/quietmem.js`: thin dispatcher. Parses the command line, loads the config, runs one command. In hook mode
+  (`recall --hook`, `index --hook`) every failure exits 0 and prints nothing.
+- `src/cli/`: one module per command or small group (`commands.js` is the table, `args.js` the parser,
+  `help.js` the help text, `util.js` shared helpers). A command is `async (cfg, args)`. To add one: write the
+  module, register it in `commands.js`, add its line to `help.js`, add a test.
+- `src/`: the logic the commands call (recall, indexer, chunker, redact, embedder, db, ...). Commands stay thin.
+
 ## Ground rules
 
 1. **Measure before and after.** A change to the gates or thresholds comes with numbers: which prompts

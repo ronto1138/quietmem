@@ -43,6 +43,10 @@ appended later get indexed, so add the label to `index.exclude` if you want noth
 **`dataDir`** (`~/.quietmem`): logs (`recall.log.jsonl`, `index.log.jsonl`, `distill.log.jsonl`) and
 `term-frequencies.json`. Logs hold counts and timings, never prompt or fragment text.
 
+**`log`**: `maxBytes` (5 MB). Past it a log becomes `<name>.log.jsonl.1` (one previous file is kept; `stats`
+and `doctor` read both). `0` never rotates. Writes take a lock (a `<file>.lock` directory), so concurrent hooks
+never interleave lines; a line that cannot get the lock in ~200 ms is dropped.
+
 **`database`**: `url`; `index` is `hnsw` (default) or `ivfflat`; `efSearch` / `probes` tune them.
 Changing `index` or `embedder.dimensions` after `quietmem init` needs a new database (or a manual migration).
 
@@ -108,7 +112,7 @@ reads both, and `index.exclude` and `recall.private` apply to them by project la
 "command": ["ollama", "run", "qwen3:14b"]
 ```
 
-`shell: true` is needed on Windows for `.cmd` shims. `scrubEnv` lists variables removed from the
+`shell: true` is needed on Windows for `.cmd` shims (the words are quoted into one command line; an argument with a double quote or newline is not guaranteed to survive there, so keep arguments simple). `scrubEnv` lists variables removed from the
 command's environment (by default the Anthropic API key variables, so `claude -p` uses your subscription
 login and never a pay-per-token key by accident). `timezone` decides what "a day" is. `contextFiles` are
 included in every prompt (for example a global notes file), and `memoryIndex` is a path template

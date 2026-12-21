@@ -416,7 +416,7 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   const seen = [];
   const db = { query: async (sql, params) => {
     seen.push({ sql, params });
-    if (/^SET statement_timeout/.test(sql)) return { rows: [] };
+    if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return { rows: [] };
     if (/UNION ALL|dense @>/.test(sql)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     return { rows: [{ id: 1, project: 'p', d: '2026-12-11', s: '0.8', rv: 1, rl: null, content: 'x' }] };
   } };
@@ -424,6 +424,9 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   const out = await hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5, hybridTimeoutMs: 200, current: 'p' });
   assert.equal(out.fallback, 'vector');
   assert.equal(out.rows.length, 1);
+  // The timeout lives and dies with a transaction: SET LOCAL, rolled back on cancel; never a session-level SET.
+  assert.ok(seen.some(q => /^BEGIN; SET LOCAL statement_timeout = 200$/.test(q.sql)));
+  assert.ok(seen.some(q => q.sql === 'ROLLBACK') && !seen.some(q => /^(SET|RESET) statement_timeout/.test(q.sql)));
   const last = seen.at(-1);
   assert.ok(!/UNION ALL/.test(last.sql) && /row_number\(\) OVER \(\) rv/.test(last.sql));
   const maxRef = Math.max(...[...last.sql.matchAll(/\$(\d+)/g)].map(m => Number(m[1])));
@@ -435,4 +438,136 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   const quick = await hybrid(db, cfg, vec, 'zorvantil staging importer', tf, { limit: 5, hybridTimeoutMs: 10 });
   assert.equal(quick.fallback, 'vector');
   assert.ok(!seen.some(q => /UNION ALL/.test(q.sql)));
+});
+
+test('safeLabel: labels become safe file-name parts; the stored label is untouched', async () => {
+  const { safeLabel } = await import('../src/projects.js');
+  const { pendingFor } = await import('../src/proposals.js');
+  assert.equal(safeLabel('acme'), 'acme');
+  assert.equal(safeLabel('../x'), '__x');
+  assert.ok(!/[\\/]/.test(safeLabel('..\\..\\etc/passwd')) && !safeLabel('..\\..\\etc/passwd').startsWith('.'));
+  assert.equal(safeLabel('a:b'), 'a_b');
+  assert.equal(safeLabel('proyecto ñandú'), 'proyecto_and_');
+  assert.match(safeLabel('日本語'), /^[\w.-]+$/);
+  assert.equal(safeLabel(''), 'default');
+  assert.equal(safeLabel(null), 'default');
+  assert.equal(safeLabel('x'.repeat(200)).length, 80);
+  assert.ok(!safeLabel('.hidden').startsWith('.'));
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-lbl-'));
+  writeFileSync(join(dir, '2026-11-21-a_b.md'), '**Decision:** pending');
+  writeFileSync(join(dir, '2026-11-21-big-a_b.md'), '**Decision:** pending\n\n**Decision:** pending');
+  assert.equal(pendingFor(dir, 'a:b'), 1);
+});
+
+test('redact: more key formats, built at run time so no scanner mistakes them for real ones', () => {
+  const rep = (n, c) => c.repeat(n);
+  const fakes = {
+    bearer: 'Bearer ' + rep(32, 'm'),
+    npm: fake('np', 'm_', rep(36, 'F')),
+    ghs: fake('gh', 's_', rep(36, 'E')),
+    slack: fake('https://hooks.', 'slack.com/services/', 'T000/B000/', rep(24, 'N')),
+  };
+  for (const [name, s] of Object.entries(fakes)) {
+    const out = redact(`before ${s} after`);
+    assert.ok(!out.includes(s), name);
+    assert.ok(out.startsWith('before ') && out.endsWith(' after') && out.includes('[REDACTED]'), name);
+    assert.ok(looksLikeSecret(s), name);
+  }
+  for (const scheme of ['postgres', 'postgresql', 'mysql', 'mariadb', 'mongodb', 'mongodb+srv', 'redis', 'rediss', 'amqp', 'amqps']) {
+    const url = `${scheme}://app:${rep(4, 'w')}@127.0.0.1:5433/db`;
+    assert.equal(redact(url), `${scheme}://app:[REDACTED]@127.0.0.1:5433/db`, scheme);
+    assert.ok(looksLikeSecret(url), scheme);
+  }
+  assert.equal(redact('see mysql://db.example.com/x'), 'see mysql://db.example.com/x');   // no password, untouched
+});
+
+test('redact: private key blocks, even truncated', () => {
+  const head = fake('-----BEGIN ', 'OPENSSH PRIVATE KEY-----');
+  const body = 'q'.repeat(60);
+  assert.equal(redact(`x ${head}\n${body}\n-----END OPENSSH PRIVATE KEY----- y`), 'x [REDACTED] y');
+  assert.equal(redact(`log: ${head}\n${body}`), 'log: [REDACTED]');
+  assert.ok(looksLikeSecret(`${head}\n${body}`));
+});
+
+test('redact: generic long hex and base64 are masked but never reject a note', () => {
+  const sha = 'a1b2c3d4e5'.repeat(4);
+  assert.equal(redact(`commit ${sha}`), 'commit [REDACTED]');
+  assert.equal(looksLikeSecret(`commit ${sha}`), false);
+  assert.equal(looksLikeSecret('x'.repeat(10) + 'A1'.repeat(30)), false);
+  const t = 'Fixed in https://github.com/example/repo/pull/25 and src/redact.js:12, nothing secret.';
+  assert.equal(redact(t), t);
+});
+
+test('cli args: --config anywhere, flags, options and positional text', async () => {
+  const { parseArgs } = await import('../src/cli/args.js');
+  let a = parseArgs(['search', 'two words', '--limit', '3', '--config', 'c.json', '--project', 'p']);
+  assert.equal(a.configFile, 'c.json');
+  assert.equal(a.cmd, 'search');
+  assert.deepEqual(a.positional(), ['two words']);
+  assert.equal(a.opt('limit'), '3');
+  assert.equal(a.opt('project'), 'p');
+  assert.equal(a.opt('days', '7'), '7');
+  a = parseArgs(['--config', 'c.json', 'recall', '--hook', 'claude-code']);
+  assert.equal(a.cmd, 'recall');
+  assert.ok(a.flag('hook'));
+  assert.equal(a.opt('hook'), 'claude-code');
+  assert.deepEqual(a.positional(), []);
+  a = parseArgs(['index', '--sweep', '--debug']);
+  assert.ok(a.flag('sweep') && a.flag('debug') && !a.flag('hook'));
+  assert.deepEqual(parseArgs([]).positional(), []);
+  assert.equal(parseArgs([]).cmd, undefined);
+});
+
+test('cli commands: every command in the table is a file that loads', async () => {
+  const { commands } = await import('../src/cli/commands.js');
+  const { helpText } = await import('../src/cli/help.js');
+  for (const name of Object.keys(commands)) {
+    if (name === 'warm') continue;   // internal: no help line
+    assert.ok(helpText('x').includes(`quietmem ${name}`), `help has no line for "${name}"`);
+  }
+  for (const f of ['setup', 'doctor', 'index-command', 'tf', 'import', 'search', 'recall-hook', 'mcp', 'stats', 'forget', 'distill'])
+    await import(`../src/cli/${f}.js`);
+});
+
+test('hybrid: on success the timeout transaction is committed', async () => {
+  const seen = [];
+  const db = { query: async sql => { seen.push(sql); return /^(BEGIN|COMMIT)/.test(sql) ? { rows: [] } : { rows: [{ id: 1, project: 'p', d: '2026-12-11', s: '0.8', rv: 1, rl: 2, content: 'x' }] }; } };
+  const out = await hybrid(db, cfg, [0.1], 'zorvantil staging importer', tf, { hybridTimeoutMs: 500 });
+  assert.equal(out.fallback, null);
+  assert.equal(seen.at(-1), 'COMMIT');
+});
+
+test('hasDense: asked once per connection', async () => {
+  const { hasDense } = await import('../src/db.js');
+  let n = 0;
+  const db = { query: async () => { n++; return { rows: [] }; } };
+  assert.equal(await hasDense(db), false);
+  assert.equal(await hasDense(db), false);
+  assert.equal(n, 1);
+  const other = { query: async () => { n++; return { rows: [{}] }; } };
+  assert.equal(await hasDense(other), true);
+  assert.equal(n, 2);
+});
+
+test('termFrequencyCache: follows term-frequencies.json when it changes', async () => {
+  const { termFrequencyCache } = await import('../src/recall.js');
+  const { mkdtempSync, writeFileSync, utimesSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-tfc-'));
+  const c = merge(DEFAULTS, { dataDir: dir });
+  const fresh = termFrequencyCache(c);
+  assert.equal(fresh().tf, null);                       // no file yet
+  const file = join(dir, 'term-frequencies.json');
+  writeFileSync(file, JSON.stringify({ chunks: 10, projects: { zorvantilproj: 10 }, df: {} }));
+  const a = fresh();
+  assert.equal(a.tf.chunks, 10);
+  assert.ok(a.entities.has('zorvantilproj'));
+  assert.equal(fresh(), a, 'unchanged file: same object, not re-read');
+  writeFileSync(file, JSON.stringify({ chunks: 20, projects: {}, df: {} }));
+  utimesSync(file, new Date(), new Date(Date.now() + 5000));
+  assert.equal(fresh().tf.chunks, 20);
 });

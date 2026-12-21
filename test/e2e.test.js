@@ -214,3 +214,46 @@ test('e2e: MCP tools (get_context, save_memory, search_memory) and claude-ai imp
     assert.match(await run(['index', '--sweep']), /0 transcripts with news/);         // notes and imports already indexed
   } finally { await client?.close().catch(() => {}); emb.close(); }
 });
+
+test('e2e: a crash while embedding stores no duplicates and loses nothing on the next run', { skip: !URL_ && 'set QUIETMEM_TEST_DATABASE_URL' }, async () => {
+  const { default: pg } = await import('pg');
+  const { DEFAULTS, merge } = await import('../src/config.js');
+  const { indexFile } = await import('../src/indexer.js');
+  const { schemaSql } = await import('../src/db.js');
+  const jsonl = (await import('../src/adapters/jsonl.js')).default;
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-crash-'));
+  const cfg = merge(DEFAULTS, { dataDir: dir, database: { url: URL_ }, embedder: { dimensions: DIMS }, index: { batch: 2 } });
+  // One long message (split into several chunks with the same timestamp) plus a short one.
+  const word = i => 'w' + i.toString(26).replace(/\d/g, d => 'qrstuvwxyz'[d]).replace(/[a-p]/g, c => String.fromCharCode(c.charCodeAt(0) + 17));
+  const long = Array.from({ length: 700 }, (_, i) => word(i)).join(' ');
+  const file = join(dir, 's-crash.jsonl');
+  writeFileSync(file, session('/work/crash', [['user', long], ['assistant', 'Short follow-up about the crash scenario, long enough to be a chunk of its own after the big message.']]));
+
+  const db = new pg.Client({ connectionString: URL_ }); await db.connect();
+  try {
+    await db.query('DROP TABLE IF EXISTS chunks, index_state');
+    await db.query(schemaSql(cfg));
+    let calls = 0, openTx = 0;
+    const flaky = { documents: async texts => {
+      if (++calls === 2) throw new Error('embedder went away');
+      openTx += Number((await db.query(`SELECT count(*) n FROM pg_stat_activity WHERE state = 'idle in transaction' AND pid = pg_backend_pid()`)).rows[0].n);
+      return texts.map(embed);
+    } };
+    await assert.rejects(indexFile(db, cfg, flaky, jsonl, file), /embedder went away/);
+    const [mid] = (await db.query(`SELECT count(*)::int n FROM chunks WHERE session_id = 's-crash'`)).rows;
+    assert.equal(mid.n, 2, 'the first batch stays stored (no transaction was open while embedding)');
+    assert.equal(openTx, 0, 'a transaction was open while embedding');
+    const [st] = (await db.query(`SELECT byte_offset FROM index_state WHERE session_id = 's-crash'`)).rows;
+    assert.equal(Number(st.byte_offset), 0, 'offset must not advance past a failed block');
+
+    const good = { documents: async texts => texts.map(embed) };
+    await indexFile(db, cfg, good, jsonl, file);
+    const [fin] = (await db.query(`SELECT count(*)::int n, count(DISTINCT content)::int u FROM chunks WHERE session_id = 's-crash'`)).rows;
+    assert.equal(fin.n, fin.u, 'duplicates after retry');
+    assert.ok(fin.n >= 3, `chunks lost: ${fin.n}`);
+    const total = (await db.query(`SELECT string_agg(content, ' ') c FROM chunks WHERE session_id = 's-crash'`)).rows[0].c;
+    assert.ok(total.includes(word(699)) && total.includes('Short follow-up'), 'the tail of the block was lost');
+    await indexFile(db, cfg, good, jsonl, file);
+    assert.equal((await db.query(`SELECT count(*)::int n FROM chunks WHERE session_id = 's-crash'`)).rows[0].n, fin.n, 'a third run changed something');
+  } finally { await db.end(); }
+});
