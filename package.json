@@ -29,7 +29,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node scripts/test.js",
     "check-secrets": "node scripts/check-secrets.js"
   },
   "keywords": [
