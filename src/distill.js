@@ -20,6 +20,23 @@ import { safeLabel } from './projects.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = new Set(['feedback', 'project', 'reference', 'user']);
 
+// Quote one word for the platform's shell (cmd.exe on Windows, sh elsewhere).
+const quoteWord = w => process.platform === 'win32'
+  ? (/^[\w.:\\/-]+$/.test(w) ? w : `"${String(w).replace(/"/g, '""')}"`)
+  : (/^[\w.:/=@%+-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`);
+
+/**
+ * Run the distill command with the prompt on stdin. shell:false (default) runs the program directly. shell:true
+ * is for Windows .cmd shims such as claude.cmd: the words are quoted into ONE command line, because passing an
+ * args array together with shell:true is deprecated in Node (DEP0190) and unsafe (the args are not escaped).
+ * Limit: through a shell, an argument containing a double quote or a newline is not guaranteed to survive on Windows.
+ */
+export function runCommand(command, { input, env, cwd, timeoutMs, shell = false }) {
+  const [cmd, ...args] = command;
+  const opts = { input, env, cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 };
+  return shell ? spawnSync(command.map(quoteWord).join(' '), { ...opts, shell: true }) : spawnSync(cmd, args, opts);
+}
+
 export const dayKey = (d, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(d);
 
 export function parseProposals(raw) {
@@ -91,9 +108,8 @@ export async function distill(db, cfg, { day, project: only, force = false, log 
     const index = idxPath && existsSync(idxPath) ? readFileSync(idxPath, 'utf8') : '(this project has no memories yet)';
     const input = `${prompt}\n\n${context ? context + '\n\n' : ''}## Index of existing memories for project ${p.project}\n${index}\n\n## Conversation on ${day} in ${p.project} (each block starts with the time)\n${convo}\n`;
 
-    const [cmd, ...args] = d.command;
     const t0 = Date.now();
-    const r = spawnSync(cmd, args, { input, env, cwd, encoding: 'utf8', timeout: d.timeoutMs, maxBuffer: 16 * 1024 * 1024, shell: !!d.shell });
+    const r = runCommand(d.command, { input, env, cwd, timeoutMs: d.timeoutMs, shell: !!d.shell });
     const ms = Date.now() - t0;
     if (r.status !== 0) { log({ project: p.project, reason: 'command_error', status: r.status, ms }); continue; }
     let proposals;

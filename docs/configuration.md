@@ -112,7 +112,7 @@ reads both, and `index.exclude` and `recall.private` apply to them by project la
 "command": ["ollama", "run", "qwen3:14b"]
 ```
 
-`shell: true` is needed on Windows for `.cmd` shims. `scrubEnv` lists variables removed from the
+`shell: true` is needed on Windows for `.cmd` shims (the words are quoted into one command line; an argument with a double quote or newline is not guaranteed to survive there, so keep arguments simple). `scrubEnv` lists variables removed from the
 command's environment (by default the Anthropic API key variables, so `claude -p` uses your subscription
 login and never a pay-per-token key by accident). `timezone` decides what "a day" is. `contextFiles` are
 included in every prompt (for example a global notes file), and `memoryIndex` is a path template
