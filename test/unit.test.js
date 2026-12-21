@@ -436,3 +436,25 @@ test('hybrid: a hybrid query past its time falls back to vector-only, with the s
   assert.equal(quick.fallback, 'vector');
   assert.ok(!seen.some(q => /UNION ALL/.test(q.sql)));
 });
+
+test('safeLabel: labels become safe file-name parts; the stored label is untouched', async () => {
+  const { safeLabel } = await import('../src/projects.js');
+  const { pendingFor } = await import('../src/proposals.js');
+  assert.equal(safeLabel('acme'), 'acme');
+  assert.equal(safeLabel('../x'), '__x');
+  assert.ok(!/[\\/]/.test(safeLabel('..\\..\\etc/passwd')) && !safeLabel('..\\..\\etc/passwd').startsWith('.'));
+  assert.equal(safeLabel('a:b'), 'a_b');
+  assert.equal(safeLabel('proyecto ñandú'), 'proyecto_and_');
+  assert.match(safeLabel('日本語'), /^[\w.-]+$/);
+  assert.equal(safeLabel(''), 'default');
+  assert.equal(safeLabel(null), 'default');
+  assert.equal(safeLabel('x'.repeat(200)).length, 80);
+  assert.ok(!safeLabel('.hidden').startsWith('.'));
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'quietmem-lbl-'));
+  writeFileSync(join(dir, '2026-11-21-a_b.md'), '**Decision:** pending');
+  writeFileSync(join(dir, '2026-11-21-big-a_b.md'), '**Decision:** pending\n\n**Decision:** pending');
+  assert.equal(pendingFor(dir, 'a:b'), 1);
+});

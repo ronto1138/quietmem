@@ -10,11 +10,10 @@
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { looksLikeSecret } from './redact.js';
+import { safeLabel } from './projects.js';
 
 export const notesDir = cfg => join(cfg.dataDir, 'notes');
 export const importsDir = (cfg, kind) => join(cfg.dataDir, 'imports', kind);
-
-const safeName = s => String(s).replace(/[^\w.-]+/g, '_').slice(0, 80) || 'default';
 
 /** Append a note; returns the file to index. Refuses text that looks like it carries a secret. */
 export function appendNote(cfg, { project, text, now = new Date() }) {
@@ -23,7 +22,7 @@ export function appendNote(cfg, { project, text, now = new Date() }) {
   if (body.length > 8000) throw new Error('note too long: keep it under 8000 characters');
   if (looksLikeSecret(body)) throw new Error('note not saved: it looks like it contains a secret (key, token or password)');
   const label = project || 'default';
-  const path = join(notesDir(cfg), `${safeName(label)}.jsonl`);
+  const path = join(notesDir(cfg), `${safeLabel(label)}.jsonl`);
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, JSON.stringify({ role: 'assistant', content: `[saved note] ${body}`, ts: now.toISOString(), project: label }) + '\n');
   return path;
@@ -80,7 +79,7 @@ export function writeClaudeAiExport(cfg, input, { project = cfg.import.claudeAi.
     if (!c || !c.uuid) { skipped++; continue; }
     const text = claudeAiToJsonl(c, project);
     if (!text) { skipped++; continue; }
-    const sessionId = `claude-ai-${safeName(c.uuid)}`;
+    const sessionId = `claude-ai-${safeLabel(c.uuid)}`;
     const path = join(dir, `${sessionId}.jsonl`);
     const old = existsSync(path) ? readFileSync(path, 'utf8') : null;
     if (old === text) continue;

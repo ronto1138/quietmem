@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { looksLikeSecret } from './redact.js';
 import { expire, pendingFor } from './proposals.js';
 import { expandHome } from './config.js';
+import { safeLabel } from './projects.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPES = new Set(['feedback', 'project', 'reference', 'user']);
@@ -73,7 +74,7 @@ export async function distill(db, cfg, { day, project: only, force = false, log 
   let done = 0;
   for (const p of projects) {
     if (only && p.project !== only) continue;
-    const file = join(d.outDir, `${day}-${p.project}.md`);
+    const file = join(d.outDir, `${day}-${safeLabel(p.project)}.md`);
     if (existsSync(file) && !force) { log({ project: p.project, reason: 'exists' }); continue; }
     if (p.chars < d.minChars) { log({ project: p.project, reason: 'too_little_text', chars: p.chars }); continue; }
     const pending = pendingFor(d.outDir, p.project);
@@ -98,7 +99,7 @@ export async function distill(db, cfg, { day, project: only, force = false, log 
     let proposals;
     try { proposals = parseProposals(r.stdout); }
     catch {
-      writeFileSync(join(d.outDir, `${day}-${p.project}.raw.txt`), r.stdout);
+      writeFileSync(join(d.outDir, `${day}-${safeLabel(p.project)}.raw.txt`), r.stdout);
       log({ project: p.project, reason: 'invalid_json', ms });
       continue;
     }

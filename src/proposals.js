@@ -6,6 +6,7 @@
 
 import { readdirSync, readFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { safeLabel } from './projects.js';
 
 export const PENDING = /^\*\*Decision:\*\* pending$/gm;
 
@@ -13,7 +14,7 @@ export const countPending = text => (text.match(PENDING) || []).length;
 
 export function pendingFor(outDir, project) {
   if (!existsSync(outDir)) return 0;
-  return readdirSync(outDir).filter(f => f.endsWith(`-${project}.md`))
+  return readdirSync(outDir).filter(f => f.length > 11 && /^\d{4}-\d\d-\d\d-$/.test(f.slice(0, 11)) && f.slice(11) === `${safeLabel(project)}.md`)
     .reduce((a, f) => a + countPending(readFileSync(join(outDir, f), 'utf8')), 0);
 }
 
