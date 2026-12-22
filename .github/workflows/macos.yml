@@ -1,0 +1,24 @@
+name: macos
+# The unit and hook tests on macOS, kept apart from ci.yml so that a shortage of hosted macOS runners (the job is
+# cancelled after ~15 minutes without running a test) never turns CI red. A cancelled run here means "no runner",
+# not a failed test: run it again. Runs on every push to main, weekly, and by hand before a release
+# (Actions > macos > Run workflow).
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 9 * * 1'   # Mondays 09:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test

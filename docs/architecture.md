@@ -104,9 +104,9 @@ description.
    (`install --write`).
 9. **No resident processes and no cloud calls by default.** Anything that needs a server or a paid API is
    opt-in through config.
-10. **Portable.** Windows, macOS and Linux on Node 20 and 22. CI runs the unit tests on all three (macOS on Node 22
-    only, and not required: hosted macOS runners are often unavailable). Spawn Node with `process.execPath`;
-    do not rely on shell globbing.
+10. **Portable.** Windows, macOS and Linux on Node 20 and 22. CI runs the unit tests on Linux and Windows; macOS
+    has its own workflow (`macos.yml`: pushes to main, weekly and by hand), because hosted macOS runners are often
+    unavailable. Spawn Node with `process.execPath`; do not rely on shell globbing.
 
 ## Schema and compatibility
 
