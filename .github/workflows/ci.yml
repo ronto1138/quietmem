@@ -4,23 +4,17 @@ permissions:
   contents: read
 jobs:
   test:
-    # Unit and hook tests on every OS: the hooks run on people's own machines. e2e needs Postgres, so it stays
-    # on Linux with a service container.
-    #
-    # macOS runs once (Node 22) and does not fail the run: GitHub's hosted macOS runners are often short of
-    # capacity, and a job no runner picks up fails after ~15 minutes without running a single test. Linux and
-    # Windows cover both Node versions and stay required.
+    # Unit and hook tests on Linux and Windows, Node 20 and 22: the hooks run on people's own machines. e2e needs
+    # Postgres, so it stays on Linux with a service container. macOS has its own workflow (macos.yml): hosted macOS
+    # runners are often short of capacity, a job no runner picks up is cancelled after ~15 minutes, and a cancelled
+    # job turns the whole run red even with continue-on-error.
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [20, 22]
-        include:
-          - os: macos-latest
-            node: 22
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

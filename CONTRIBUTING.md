@@ -47,6 +47,7 @@ and docs (issues in Spanish are welcome too).
 
 ## Releases
 
-Maintainers: bump `version` in package.json and CHANGELOG.md, then create a GitHub release `vX.Y.Z`. The
-`publish` workflow stages the package on npm through trusted publishing; a maintainer approves it on
-npmjs.com with 2FA. CI cannot publish on its own.
+Maintainers: run the `macos` workflow by hand and check it is green, bump `version` in package.json and
+CHANGELOG.md, then create a GitHub release `vX.Y.Z`. The `publish` workflow stages
+the package on npm through trusted publishing; a maintainer approves it on npmjs.com with 2FA. CI cannot
+publish on its own.
